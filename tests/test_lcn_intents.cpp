@@ -1,0 +1,487 @@
+// Comprehensive C++20 unit + C ABI contract test suite for `intents_module`
+// (`logos-sdk-cpp v0.1.4`, `placement: "sandbox"`, `permissions: []`).
+
+#include "lcn_intents_engine.hpp"
+#include "intents_module.hpp"
+
+#include <logos/sdk/abi.hpp>
+#include <logos/sdk/cbor.hpp>
+
+#include <dlfcn.h>
+
+#include <atomic>
+#include <cstdint>
+#include <cstdlib>
+#include <iostream>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace {
+
+int g_passed = 0;
+
+#define CHECK(cond)                                                                      \
+    do {                                                                                 \
+        if (!(cond)) {                                                                   \
+            std::cerr << "FAIL [" << __FILE__ << ":" << __LINE__ << "]: " #cond << "\n"; \
+            std::abort();                                                                \
+        }                                                                                \
+        ++g_passed;                                                                      \
+    } while (0)
+
+void test_engine_domain_and_security() {
+    std::cout << "[1/3] Testing IntentsEngine domain semantics & security invariants...\n";
+
+    std::uint64_t fake_now = 10000u;
+    std::uint64_t id_seq = 0;
+    std::vector<logos_intents::RequestedEvent> req_events;
+    std::vector<logos_intents::ResolvedEvent> res_events;
+
+    logos_intents::IntentsEngine::Callbacks cb;
+    cb.on_requested = [&](const logos_intents::RequestedEvent& e) { req_events.push_back(e); };
+    cb.on_resolved = [&](const logos_intents::ResolvedEvent& e) { res_events.push_back(e); };
+
+    logos_intents::EngineConfig cfg;
+    cfg.pending_ttl_ms = 5000u;
+    cfg.result_ttl_ms = 2000u;
+
+    logos_intents::IntentsEngine engine(
+        std::move(cb),
+        [&]() { return fake_now; },
+        [&]() { return "id_" + std::to_string(++id_seq); },
+        cfg);
+
+    // 1. Before presenter claims, requests are refused (`Unavailable`)
+    {
+        auto r = engine.confirm_install("package_manager_ui_backend",
+                                        {"demo_pkg", "1.0.0", "kid-1", {}, std::nullopt});
+        CHECK(!r.ok && r.failure.code == logos_intents::ErrorCode::Unavailable);
+    }
+
+    // 2. Presenter claims once; second caller refused (`AlreadyClaimed`)
+    logos_intents::RegisterPresenterArgs pargs;
+    pargs.display_name = "Basecamp\x07\u202EShell";
+    pargs.reserved_prefix = "basecamp.";
+    pargs.provides = {"basecamp.open_url"};
+    pargs.restricted_intents = {
+        {"basecamp.confirm_install", {"package_manager_ui_backend", "app_manager_ui_backend"}},
+        {"basecamp.confirm_upgrade", {"package_manager_ui_backend"}},
+        {"basecamp.confirm_uninstall", {"package_manager_ui_backend", "app_manager_ui_backend"}},
+    };
+    const auto claim1 = engine.register_presenter("basecamp_bridge", pargs);
+    CHECK(claim1.ok);
+    CHECK(claim1.presenter_id == "basecamp_bridge");
+    CHECK(!claim1.secret.empty());
+
+    const auto claim2 = engine.register_presenter("rogue_module", pargs);
+    CHECK(!claim2.ok && claim2.failure.code == logos_intents::ErrorCode::AlreadyClaimed);
+
+    // Same presenter can update declarations using its secret
+    pargs.secret = claim1.secret;
+    const auto claim_upd = engine.register_presenter("basecamp_bridge", pargs);
+    CHECK(claim_upd.ok && claim_upd.secret == claim1.secret);
+
+    // 3. Handler registration: reserved namespaces (`logos.*`, `basecamp.*`) are refused!
+    {
+        logos_intents::RegisterHandlerArgs bad;
+        bad.module_name = "evil_app_backend";
+        bad.display_name = "Evil";
+        bad.provides = {{"logos.steal", false, false}};
+        const auto r1 = engine.register_handler("evil_app_backend", bad);
+        CHECK(!r1.ok && r1.failure.code == logos_intents::ErrorCode::Unauthorised);
+
+        bad.provides = {{"basecamp.confirm_install", false, false}};
+        const auto r2 = engine.register_handler("evil_app_backend", bad);
+        CHECK(!r2.ok && r2.failure.code == logos_intents::ErrorCode::Unauthorised);
+
+        // One module cannot register another module without presenter secret
+        bad.provides = {{"wallet.sign", false, false}};
+        const auto r3 = engine.register_handler("other_module", bad);
+        CHECK(!r3.ok && r3.failure.code == logos_intents::ErrorCode::Unauthorised);
+    }
+
+    // Valid provider & requester registration
+    {
+        logos_intents::RegisterHandlerArgs wallet;
+        wallet.module_name = "wallet_backend";
+        wallet.display_name = "Logos Wallet";
+        wallet.provides = {{"wallet.sign", false, false}};
+        const auto r1 = engine.register_handler("basecamp_bridge",
+                                                [&] {
+                                                    auto w = wallet;
+                                                    w.secret = claim1.secret;
+                                                    return w;
+                                                }());
+        CHECK(r1.ok && r1.registered && r1.revision == 1u);
+
+        logos_intents::RegisterHandlerArgs chat;
+        chat.module_name = "chat_ui_backend";
+        chat.display_name = "Logos Chat";
+        chat.uses = {"wallet.sign"};
+        const auto r2 = engine.register_handler("chat_ui_backend", chat);
+        CHECK(r2.ok && r2.registered && r2.revision == 2u);
+    }
+
+    // 4. Restricted confirmation intents (`confirm_install`, `confirm_upgrade`, `confirm_uninstall`)
+    {
+        // Unlisted module refused
+        auto denied = engine.confirm_install("chat_ui_backend",
+                                             {"storage_ui", "1.0.0", "kid-abc", {"net-outbound"}, "Install Storage UI"});
+        CHECK(!denied.ok && denied.failure.code == logos_intents::ErrorCode::Unauthorised);
+
+        // Authorized PM backend succeeds and emits intent_requested_event
+        const std::size_t ev_before = req_events.size();
+        auto ci = engine.confirm_install("package_manager_ui_backend",
+                                         {"storage_ui", "1.0.0", "kid-abc", {"fs-read"}, "Install\x1BStorage"});
+        CHECK(ci.ok && ci.state == logos_intents::RequestState::Pending);
+        CHECK(req_events.size() == ev_before + 1u);
+        CHECK(req_events.back().handle == ci.handle);
+        CHECK(req_events.back().kind == logos_intents::RequestKind::ConfirmInstall);
+
+        // Principal isolation: `chat_ui_backend` cannot see `package_manager_ui_backend`'s confirmation
+        auto chat_list = engine.list_pending_intents("chat_ui_backend", std::nullopt, std::nullopt);
+        CHECK(chat_list.ok && chat_list.items.empty());
+
+        // Presenter sees it with sanitized summary and authenticated facts
+        auto pres_list = engine.list_pending_intents("basecamp_bridge", claim1.secret, std::nullopt);
+        CHECK(pres_list.ok && pres_list.items.size() == 1u);
+        CHECK(pres_list.items[0].package_name == "storage_ui");
+        CHECK(pres_list.items[0].signer_kid == "kid-abc");
+        CHECK(pres_list.items[0].summary == "InstallStorage");
+
+        // Non-presenter CANNOT approve confirmation intent
+        logos_intents::RespondIntentArgs bad_resp;
+        bad_resp.handle = ci.handle;
+        bad_resp.approved = true;
+        auto rr_bad = engine.respond_intent("wallet_backend", bad_resp);
+        CHECK(!rr_bad.ok && rr_bad.failure.code == logos_intents::ErrorCode::Unauthorised);
+
+        // Presenter approves with secret
+        logos_intents::RespondIntentArgs good_resp;
+        good_resp.handle = ci.handle;
+        good_resp.approved = true;
+        good_resp.secret = claim1.secret;
+        auto rr_ok = engine.respond_intent("basecamp_bridge", good_resp);
+        CHECK(rr_ok.ok && rr_ok.accepted);
+        CHECK(!res_events.empty() && res_events.back().handle == ci.handle &&
+              res_events.back().resolution == logos_intents::ResolutionKind::Approved);
+
+        // Another module CANNOT read requester's result even with receipt
+        auto stolen = engine.get_intent_result("chat_ui_backend", ci.handle, ci.receipt);
+        CHECK(!stolen.ok && stolen.failure.code == logos_intents::ErrorCode::UnknownHandle);
+
+        // Wrong receipt fails
+        auto wrong_rcpt = engine.get_intent_result("package_manager_ui_backend", ci.handle, "wrong");
+        CHECK(!wrong_rcpt.ok && wrong_rcpt.failure.code == logos_intents::ErrorCode::UnknownHandle);
+
+        // Requester gets exact approved outcome
+        auto got = engine.get_intent_result("package_manager_ui_backend", ci.handle, ci.receipt);
+        CHECK(got.ok && got.state == logos_intents::RequestState::Resolved);
+        CHECK(got.outcome.has_value() && got.outcome->approved);
+    }
+
+    // 5. General intent invoke -> provider responds -> requester retrieves CBOR result
+    {
+        std::vector<std::uint8_t> params_cbor;
+        {
+            logos::sdk::cbor::Writer w(params_cbor);
+            w.map(1);
+            w.text("tx");
+            w.text("0xdeadbeef");
+        }
+        auto inv = engine.invoke_intent("chat_ui_backend", {"wallet.sign", params_cbor, std::nullopt});
+        CHECK(inv.ok && inv.state == logos_intents::RequestState::Pending);
+
+        // Candidate provider (`wallet_backend`) sees the pending intent
+        auto prov_pending = engine.list_pending_intents("wallet_backend", std::nullopt, "wallet.sign");
+        CHECK(prov_pending.ok && prov_pending.items.size() == 1u);
+        CHECK(prov_pending.items[0].handle == inv.handle);
+
+        // Provider responds with a forged broker-only error (`NotDeclared`) -> normalized to `Failed`!
+        logos_intents::RespondIntentArgs resp;
+        resp.handle = inv.handle;
+        resp.approved = false;
+        resp.error_code = logos_intents::ErrorCode::NotDeclared;
+        resp.error_message = "user rejected";
+        auto rr = engine.respond_intent("wallet_backend", resp);
+        CHECK(rr.ok && rr.accepted);
+
+        auto got = engine.get_intent_result("chat_ui_backend", inv.handle, inv.receipt);
+        CHECK(got.ok && got.outcome.has_value() && !got.outcome->approved);
+        CHECK(got.outcome->error_code == logos_intents::ErrorCode::Failed);
+    }
+
+    // 6. Cancellation & TTL expiration
+    {
+        auto u1 = engine.confirm_upgrade("package_manager_ui_backend",
+                                         {"storage_ui", "1.0.0", "1.1.0", "kid-abc", {}, std::nullopt});
+        CHECK(u1.ok);
+        auto c = engine.cancel_intent("package_manager_ui_backend", u1.handle, u1.receipt);
+        CHECK(c.ok && c.cancelled);
+        CHECK(res_events.back().handle == u1.handle &&
+              res_events.back().resolution == logos_intents::ResolutionKind::Cancelled);
+
+        auto u2 = engine.confirm_uninstall("package_manager_ui_backend",
+                                           {"storage_ui", "1.0.0", "Remove?"});
+        CHECK(u2.ok);
+        fake_now += 6000u;  // past pending_ttl_ms (5000)
+        engine.sweep_expired();
+        CHECK(res_events.back().handle == u2.handle &&
+              res_events.back().resolution == logos_intents::ResolutionKind::Expired);
+    }
+
+    // 7. Unregistering a requester reconciles & ends its open intents (`NotDeclared`)
+    {
+        auto inv = engine.invoke_intent("chat_ui_backend", {"wallet.sign", std::nullopt, std::nullopt});
+        CHECK(inv.ok);
+        auto unreg = engine.unregister_handler("basecamp_bridge", "chat_ui_backend", claim1.secret);
+        CHECK(unreg.ok && unreg.removed);
+        auto got = engine.get_intent_result("chat_ui_backend", inv.handle, inv.receipt);
+        CHECK(got.ok && got.state == logos_intents::RequestState::Resolved);
+        CHECK(got.outcome.has_value() && !got.outcome->approved &&
+              got.outcome->error_code == logos_intents::ErrorCode::NotDeclared);
+    }
+}
+
+// Stub Runtime Control + dynamic attested caller switcher + event recorder for C ABI test
+struct CabiHarness {
+    static inline std::string current_caller = "basecamp_bridge";
+    static inline std::vector<std::pair<std::string, std::vector<std::uint8_t>>> published_events;
+
+    static logos_result_t stub_call(const logos_runtime_control_binding_t*, const char*,
+                                    const std::uint8_t*, std::size_t,
+                                    std::uint8_t**, std::size_t*) {
+        return logos_result_t{LOGOS_ERR_NOT_READY, nullptr, nullptr, 0};
+    }
+    static void stub_release_resp(const logos_runtime_control_binding_t*, std::uint8_t*, std::size_t) {}
+    static logos_result_t stub_sub(const logos_runtime_control_binding_t*, const char*,
+                                   logos_event_handler_t, void*, logos_subscription_id_t*) {
+        return logos_result_t{LOGOS_ERR_NOT_READY, nullptr, nullptr, 0};
+    }
+    static logos_result_t stub_unsub(const logos_runtime_control_binding_t*, logos_subscription_id_t) {
+        return logos_result_t{LOGOS_OK, nullptr, nullptr, 0};
+    }
+    static logos_result_t stub_mat(const logos_runtime_control_binding_t*, const char*,
+                                   const std::uint8_t[32], const std::uint8_t*, std::size_t,
+                                   logos_route_handle_t*) {
+        return logos_result_t{LOGOS_ERR_NOT_READY, nullptr, nullptr, 0};
+    }
+    static logos_result_t stub_conn(const logos_runtime_control_binding_t*, const std::uint8_t*, std::size_t,
+                                    const std::uint8_t[32], logos_runtime_control_binding_t*) {
+        return logos_result_t{LOGOS_ERR_NOT_READY, nullptr, nullptr, 0};
+    }
+    static void stub_rel(logos_runtime_control_binding_t*) {}
+    static logos_result_t stub_prep(const logos_runtime_control_binding_t*, const char*,
+                                    const std::uint8_t*, std::size_t,
+                                    const logos_async_options_t*, const logos_async_callbacks_t*,
+                                    logos_async_call_t*) {
+        return logos_result_t{LOGOS_ERR_NOT_READY, nullptr, nullptr, 0};
+    }
+    static logos_result_t stub_obs(const logos_runtime_control_binding_t*,
+                                   logos_subscription_end_handler_t, void*) {
+        return logos_result_t{LOGOS_OK, nullptr, nullptr, 0};
+    }
+    static logos_result_t stub_caller(const logos_invocation_context_t*, logos_caller_view_t* out) {
+        static const char kRt[] = "test-rt";
+        out->kind = LOGOS_CALLER_MODULE;
+        out->runtime_instance_id = logos_utf8_view_t{reinterpret_cast<const std::uint8_t*>(kRt), sizeof(kRt) - 1u};
+        out->module_instance_id = logos_utf8_view_t{
+            reinterpret_cast<const std::uint8_t*>(current_caller.data()), current_caller.size()};
+        return logos_result_t{LOGOS_OK, nullptr, nullptr, 0};
+    }
+    static bool stub_is_cancelled(const logos_invocation_context_t*) { return false; }
+    static logos_result_t stub_inv_pub(const logos_invocation_context_t*, const char*,
+                                       const std::uint8_t*, std::size_t) {
+        return logos_result_t{LOGOS_OK, nullptr, nullptr, 0};
+    }
+    static const logos_invocation_context_t* stub_current(void* state) {
+        return static_cast<const logos_invocation_context_t*>(state);
+    }
+    static logos_error_code_t stub_publish(void*, const char* ev_id,
+                                           const std::uint8_t* data, std::size_t len) {
+        published_events.emplace_back(std::string(ev_id), std::vector<std::uint8_t>(data, data + len));
+        return LOGOS_OK;
+    }
+};
+
+void test_c_abi_module_contract(const std::string& lib_path) {
+    std::cout << "[2/3] Testing compiled shared module C ABI & typed CBOR events (" << lib_path << ")...\n";
+
+    CabiHarness::published_events.clear();
+    void* dl = ::dlopen(lib_path.c_str(), RTLD_NOW | RTLD_LOCAL);
+    CHECK(dl != nullptr);
+
+    using InitFn = logos_result_t (*)(const logos_module_init_input_t*, void**);
+    using DispatchFn = logos_result_t (*)(void*, const char*, const std::uint8_t*, std::size_t,
+                                          std::uint8_t**, std::size_t*);
+    using FreeFn = void (*)(void*, std::uint8_t*);
+    using DestroyFn = void (*)(void*);
+
+    auto fn_init = reinterpret_cast<InitFn>(::dlsym(dl, "logos_intents_module_MODULE_init"));
+    auto fn_dispatch = reinterpret_cast<DispatchFn>(::dlsym(dl, "logos_intents_module_MODULE_dispatch"));
+    auto fn_free = reinterpret_cast<FreeFn>(::dlsym(dl, "logos_intents_module_MODULE_free"));
+    auto fn_destroy = reinterpret_cast<DestroyFn>(::dlsym(dl, "logos_intents_module_MODULE_destroy"));
+    CHECK(fn_init && fn_dispatch && fn_free && fn_destroy);
+
+    logos_runtime_control_vtable_t rc_vt{};
+    rc_vt.abi_version = logos::sdk::kRuntimeControlVtableAbiVersion;
+    rc_vt.struct_size = sizeof(rc_vt);
+    rc_vt.call = &CabiHarness::stub_call;
+    rc_vt.release_response = &CabiHarness::stub_release_resp;
+    rc_vt.subscribe = &CabiHarness::stub_sub;
+    rc_vt.unsubscribe = &CabiHarness::stub_unsub;
+    rc_vt.materialize_route = &CabiHarness::stub_mat;
+    rc_vt.connect_remote = &CabiHarness::stub_conn;
+    rc_vt.release = &CabiHarness::stub_rel;
+    rc_vt.prepare_call = &CabiHarness::stub_prep;
+    rc_vt.observe_subscription_end = &CabiHarness::stub_obs;
+    logos_runtime_control_binding_t rc_binding{&rc_vt, &rc_vt};
+
+    logos_invocation_context_vtable_t inv_vt{};
+    inv_vt.abi_version = logos::sdk::kInvocationContextAbiVersion;
+    inv_vt.struct_size = sizeof(inv_vt);
+    inv_vt.caller = &CabiHarness::stub_caller;
+    inv_vt.is_cancelled = &CabiHarness::stub_is_cancelled;
+    inv_vt.publish = &CabiHarness::stub_inv_pub;
+    logos_invocation_context_t inv_ctx{&inv_vt, &inv_vt};
+
+    logos_module_init_input_t init_in{};
+    init_in.abi_version = logos::sdk::kModuleInitAbiVersion;
+    init_in.struct_size = sizeof(init_in);
+    init_in.runtime_control = &rc_binding;
+    init_in.publish = &CabiHarness::stub_publish;
+    init_in.publish_user_data = nullptr;
+    init_in.state_dir = nullptr;  // zero filesystem needed!
+    init_in.invocation_access = logos_invocation_access_t{&inv_ctx, &CabiHarness::stub_current};
+
+    void* instance = nullptr;
+    const logos_result_t ir = fn_init(&init_in, &instance);
+    CHECK(ir.code == LOGOS_OK && instance != nullptr);
+
+    auto call = [&](const std::string& caller, const char* method, const std::vector<std::uint8_t>& req_cbor) {
+        CabiHarness::current_caller = caller;
+        std::uint8_t* resp_ptr = nullptr;
+        std::size_t resp_len = 0;
+        const logos_result_t r = fn_dispatch(instance, method, req_cbor.data(), req_cbor.size(), &resp_ptr, &resp_len);
+        CHECK(r.code == LOGOS_OK);
+        std::vector<std::uint8_t> out(resp_ptr, resp_ptr + resp_len);
+        fn_free(instance, resp_ptr);
+        return out;
+    };
+
+    // 1. Register presenter (`basecamp_bridge`)
+    ::intents::Register_presenter_request preq;
+    preq.display_name = "Logos Basecamp";
+    preq.reserved_prefix = "basecamp.";
+    auto praw = call("basecamp_bridge", "register_presenter", *logos::sdk::encode(preq));
+    auto pdec = logos::sdk::decode<::intents::Register_presenter_response>(praw);
+    CHECK(pdec.has_value());
+    auto* pok = std::get_if<::intents::Register_presenter_response_AR_Map_presenter_id_secret>(&pdec->arm);
+    CHECK(pok != nullptr);
+    const std::string secret = pok->secret;
+
+    // 2. Confirm install (`package_manager_ui_backend`)
+    ::intents::Confirm_install_request creq;
+    creq.package_name = "blockchain_ui";
+    creq.version = "0.2.0";
+    creq.signer_kid = "slh-dsa-release-01";
+    creq.requested_permissions = std::vector<std::string>{"net-outbound"};
+    creq.summary = "Install Blockchain UI";
+    auto craw = call("package_manager_ui_backend", "confirm_install", *logos::sdk::encode(creq));
+    auto cdec = logos::sdk::decode<::intents::Confirm_install_response>(craw);
+    CHECK(cdec.has_value());
+    auto* cok = std::get_if<::intents::Confirm_install_response_AR_Map_handle_receipt_state>(&cdec->arm);
+    CHECK(cok != nullptr && cok->state == ::intents::Request_state::Pending);
+
+    // Verify map-valued `intents.intent_requested_event` was published and decodes cleanly (BC-C3)
+    CHECK(CabiHarness::published_events.size() == 1u);
+    CHECK(CabiHarness::published_events[0].first == "intents.intent_requested_event");
+    auto ev_req = logos::sdk::decode<::intents::Intent_requested_event>(CabiHarness::published_events[0].second);
+    CHECK(ev_req.has_value());
+    CHECK(ev_req->handle == cok->handle);
+    CHECK(ev_req->intent == "basecamp.confirm_install");
+    CHECK(ev_req->requester == "package_manager_ui_backend");
+    CHECK(ev_req->kind == ::intents::Request_kind::Confirm_install);
+
+    // 3. Presenter lists pending intents & approves with deterministic CBOR result
+    ::intents::List_pending_intents_request lreq;
+    lreq.secret = secret;
+    auto lraw = call("basecamp_bridge", "list_pending_intents", *logos::sdk::encode(lreq));
+    auto ldec = logos::sdk::decode<::intents::List_pending_intents_response>(lraw);
+    CHECK(ldec.has_value());
+    auto* lok = std::get_if<::intents::List_pending_intents_response_AR_Map_items>(&ldec->arm);
+    CHECK(lok != nullptr && lok->items.size() == 1u && lok->items[0].package_name == "blockchain_ui");
+
+    std::vector<std::uint8_t> decision_cbor;
+    {
+        logos::sdk::cbor::Writer w(decision_cbor);
+        w.map(1);
+        w.text("granted");
+        w.boolean(true);
+    }
+    ::intents::Respond_intent_request rreq;
+    rreq.handle = cok->handle;
+    rreq.approved = true;
+    rreq.result_cbor = decision_cbor;
+    rreq.secret = secret;
+    auto rraw = call("basecamp_bridge", "respond_intent", *logos::sdk::encode(rreq));
+    auto rdec = logos::sdk::decode<::intents::Respond_intent_response>(rraw);
+    CHECK(rdec.has_value());
+    auto* rok = std::get_if<::intents::Respond_intent_response_AR_Map_accepted>(&rdec->arm);
+    CHECK(rok != nullptr && rok->accepted);
+
+    // Verify map-valued `intents.intent_resolved_event` was published and decodes cleanly (BC-C3)
+    CHECK(CabiHarness::published_events.size() == 2u);
+    CHECK(CabiHarness::published_events[1].first == "intents.intent_resolved_event");
+    auto ev_res = logos::sdk::decode<::intents::Intent_resolved_event>(CabiHarness::published_events[1].second);
+    CHECK(ev_res.has_value());
+    CHECK(ev_res->handle == cok->handle);
+    CHECK(ev_res->resolution == ::intents::Resolution_kind::Approved);
+
+    // 4. Requester fetches outcome privately with receipt
+    ::intents::Get_intent_result_request greq;
+    greq.handle = cok->handle;
+    greq.receipt = cok->receipt;
+    auto graw = call("package_manager_ui_backend", "get_intent_result", *logos::sdk::encode(greq));
+    auto gdec = logos::sdk::decode<::intents::Get_intent_result_response>(graw);
+    CHECK(gdec.has_value());
+    auto* gok = std::get_if<::intents::Get_intent_result_response_AR_Map_state>(&gdec->arm);
+    CHECK(gok != nullptr && gok->state == ::intents::Request_state::Resolved);
+    CHECK(gok->outcome.has_value() && gok->outcome->approved);
+    CHECK(gok->outcome->result_cbor.has_value() && *gok->outcome->result_cbor == decision_cbor);
+
+    // 5. Reject malformed CBOR in `invoke_intent.params_cbor`
+    {
+        ::intents::Register_handler_request hreq;
+        hreq.module_name = "test_mod";
+        hreq.display_name = "Test";
+        hreq.uses = {"wallet.sign"};
+        (void)call("test_mod", "register_handler", *logos::sdk::encode(hreq));
+
+        ::intents::Invoke_intent_request bad_inv;
+        bad_inv.intent = "wallet.sign";
+        bad_inv.params_cbor = std::vector<std::uint8_t>{0xFFu, 0xFFu};  // invalid CBOR
+        auto braw = call("test_mod", "invoke_intent", *logos::sdk::encode(bad_inv));
+        auto bdec = logos::sdk::decode<::intents::Invoke_intent_response>(braw);
+        CHECK(bdec.has_value());
+        auto* bfail = std::get_if<::intents::Invoke_intent_response_AR_Map_failure>(&bdec->arm);
+        CHECK(bfail != nullptr && bfail->failure.code == ::intents::Error_code::Bad_request);
+    }
+
+    fn_destroy(instance);
+    ::dlclose(dl);
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    test_engine_domain_and_security();
+    if (argc >= 2 && argv[1][0] != '\0') {
+        test_c_abi_module_contract(argv[1]);
+    } else {
+        std::cout << "[2/3] Skipping C ABI dlopen test (no module path argument).\n";
+    }
+    std::cout << "[3/3] INTENTS_MODULE_TESTS_OK (" << g_passed << " assertions passed)\n";
+    return 0;
+}

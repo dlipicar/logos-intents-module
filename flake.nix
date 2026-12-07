@@ -1,54 +1,183 @@
 {
-  description = "Logos Intents Module - routes user-mediated requests between modules";
+  description = "intents_module: Sandboxed cross-app intent router & consent broker on logos-sdk-cpp v0.1.4";
 
   inputs = {
-    logos-module-builder.url = "github:logos-co/logos-module-builder";
+    logos-sdk-common.url = "github:logos-co/logos-sdk-common/v0.1.11";
+    logos-sdk-cpp = {
+      url = "github:logos-co/logos-sdk-cpp/v0.1.4";
+      inputs.logos-sdk-common.follows = "logos-sdk-common";
+    };
+    nixpkgs.follows = "logos-sdk-common/nixpkgs";
   };
 
-  outputs = inputs@{ logos-module-builder, ... }:
+  outputs =
+    {
+      self,
+      nixpkgs,
+      logos-sdk-common,
+      logos-sdk-cpp,
+    }:
     let
-      module = logos-module-builder.lib.mkLogosModule {
-        src = ./.;
-        configFile = ./metadata.json;
-        flakeInputs = inputs;
-        tests = {
-          dir = ./tests;
-        };
-      };
+      inherit (nixpkgs) lib;
+      systems = [
+        "x86_64-linux"
+        "aarch64-linux"
+        "aarch64-darwin"
+      ];
+      forAllSystems = f: lib.genAttrs systems f;
 
-      # contracts/intents.lidl and contracts/intents_presenter.lidl split the
-      # module's generated contract between apps and frontends. Together they
-      # must list exactly its methods and events, or a binding fails at runtime.
-      contractsCheck = system:
-        let pkgs = logos-module-builder.inputs.nixpkgs.legacyPackages.${system};
-        in pkgs.runCommand "intents-contracts-match" { } ''
-          members() { grep -hE '^\s*(method|event) ' "$@" | sed -E 's/^\s+//' | sort; }
-          members ${module.packages.${system}.lidl}/intents_module.lidl > generated
-          members ${./contracts/intents.lidl} ${./contracts/intents_presenter.lidl} > split
-          if ! diff -u generated split; then
-            echo "contracts/*.lidl no longer match the generated intents_module contract" >&2
-            exit 1
-          fi
-          touch $out
-        '';
-      # Replies, the presenter's secret and results among them, must stay call
-      # replies: a "multi" module answers through a completion event, which
-      # every replica of the module receives (docs/security.md).
-      singleDispatchCheck = system:
-        let pkgs = logos-module-builder.inputs.nixpkgs.legacyPackages.${system};
-        in pkgs.runCommand "intents-single-dispatch" { nativeBuildInputs = [ pkgs.jq ]; } ''
-          if ! jq -e '(.concurrency // "single") == "single"' ${./metadata.json} > /dev/null; then
-            echo "intents_module must keep single dispatch: see docs/security.md" >&2
-            exit 1
-          fi
-          touch $out
-        '';
-    in module // {
-      checks = builtins.mapAttrs
-        (system: checks: checks // {
-          contracts = contractsCheck system;
-          single-dispatch = singleDispatchCheck system;
-        })
-        (module.checks or {});
+      perSystem =
+        system:
+        let
+          pkgs = nixpkgs.legacyPackages.${system};
+          isDarwin = pkgs.stdenv.hostPlatform.isDarwin;
+          ext = if isDarwin then "dylib" else "so";
+          expExt = if isDarwin then "exp" else "map";
+          stdenv = if isDarwin then pkgs.llvmPackages_21.stdenv else pkgs.gcc15Stdenv;
+
+          lcnCommon = logos-sdk-common.packages.${system}.lcn-common;
+          lcnConform = logos-sdk-common.packages.${system}.lcn-conform;
+          logosSdkCpp = logos-sdk-cpp.packages.${system}.logos-sdk-cpp;
+
+          # 1. Describe `contracts/intents_module.cddl`, verify with `lcn-common describe --check`,
+          #    and render C++20 provider & client bindings.
+          generated = pkgs.runCommand "intents-module-generated"
+            {
+              nativeBuildInputs = [
+                lcnCommon
+                logosSdkCpp
+                pkgs.python3
+              ];
+            }
+            ''
+              set -euo pipefail
+              mkdir -p $out
+
+              lcn-common describe \
+                --out:$out \
+                ${./contracts/intents_module.cddl}
+
+              lcn-common describe \
+                --check \
+                --out:$out \
+                ${./contracts/intents_module.cddl}
+
+              logos-cpp-gen render $out/intents_module.lcnbd --out:$out
+              logos-cpp-gen client $out/intents_module.lcnbd --out:$out
+
+              python3 - "$out/intents_module_types.h" "LOGOS_DOCUMENT_intents_ROOT" "$out/intents_module.root" <<'PY'
+              import re, sys
+              text = open(sys.argv[1]).read()
+              prefix = sys.argv[2]
+              words = [re.search(rf"#define {prefix}_{i} 0x([0-9a-fA-F]+)ULL", text).group(1).zfill(16) for i in range(4)]
+              open(sys.argv[3], "w").write("".join(words).lower())
+              PY
+
+              test -s $out/intents_module.lcnbd
+              test -s $out/intents_module.hpp
+              test -s $out/intents_module_module.cpp
+              test -s $out/intents_module.${expExt}
+              test -s $out/intents_module.root
+            '';
+
+          # 2. Build `liblogos_intents_module.{so,dylib}` via `mkLogosCppModule`
+          #    (automatically runs `logos-module-check --lang cpp --placement direct` in checkPhase
+          #    and generates `passthru.conformCheck` via `lcn-conform`).
+          moduleLib = logos-sdk-cpp.lib.mkLogosCppModule {
+            inherit system stdenv;
+            pname = "logos-intents-module";
+            version = "0.1.0";
+            src = ./.;
+            moduleName = "intents_module";
+            libName = "logos_intents_module";
+            exportsFile = "${generated}/intents_module.${expExt}";
+            descFile = "${generated}/intents_module.lcnbd";
+            placement = "direct";
+            sharedRuntime = false;
+            extraNativeBuildInputs = [ pkgs.nlohmann_json ];
+            cmakeFlags = [
+              "-DLOGOS_GENERATED_DIR=${generated}"
+            ];
+          };
+
+          # 3. C++20 unit + C ABI contract + typed CBOR event test suite
+          unitAndContractTests = stdenv.mkDerivation {
+            name = "intents-module-tests";
+            dontUnpack = true;
+            buildPhase = ''
+              set -eo pipefail
+              c++ -std=c++20 -O2 -Wall -Wextra -Wpedantic -Werror -pthread \
+                -I${./src} \
+                -I${logosSdkCpp}/include \
+                -I${generated} \
+                -I${pkgs.nlohmann_json}/include \
+                -o test_lcn_intents \
+                ${./tests/test_lcn_intents.cpp} \
+                ${./src/lcn_intents_engine.cpp} \
+                ${./src/intent_rules.cpp} \
+                ${lib.optionalString (!isDarwin) "-ldl"}
+              ./test_lcn_intents "${moduleLib}/lib/liblogos_intents_module.${ext}" | tee report.txt
+              grep -q 'INTENTS_MODULE_TESTS_OK' report.txt
+            '';
+            installPhase = ''
+              mkdir -p $out
+              cp report.txt $out/
+            '';
+          };
+
+          # 4. Packaged module output
+          intents-module = pkgs.runCommand "intents-module"
+            {
+              passthru = {
+                inherit
+                  moduleLib
+                  generated
+                  unitAndContractTests
+                  ;
+                conformCheck = moduleLib.conformCheck;
+              };
+              meta = {
+                description = "Sandboxed cross-app intent router & consent broker (Logos Core Team)";
+                license = lib.licenses.mit;
+              };
+            }
+            ''
+              set -euo pipefail
+              mkdir -p $out/lib $out/contracts
+              cp ${moduleLib}/lib/liblogos_intents_module.${ext} $out/lib/
+              cp ${./contracts/intents_module.cddl} $out/contracts/intents_module.cddl
+              cp ${generated}/intents_module.lcnbd $out/intents_module.lcnbd
+              cp ${generated}/intents_module.root $out/intents_module.root
+            '';
+        in
+        {
+          packages = {
+            inherit intents-module;
+            default = intents-module;
+          };
+          checks = {
+            describe-check = generated;
+            logos-module-check = moduleLib;
+            lcn-conform = moduleLib.conformCheck;
+            unit-and-contract-tests = unitAndContractTests;
+          };
+          devShells.default = pkgs.mkShell {
+            packages = [
+              pkgs.cmake
+              pkgs.python3
+              pkgs.nlohmann_json
+              lcnCommon
+              lcnConform
+              logosSdkCpp
+            ];
+          };
+        };
+
+      bySystem = forAllSystems perSystem;
+    in
+    {
+      packages = forAllSystems (s: bySystem.${s}.packages);
+      checks = forAllSystems (s: bySystem.${s}.checks);
+      devShells = forAllSystems (s: bySystem.${s}.devShells);
     };
 }

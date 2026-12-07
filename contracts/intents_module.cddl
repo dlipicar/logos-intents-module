@@ -1,0 +1,224 @@
+; -- metadata --
+_module = "intents_module"
+
+; Sandboxed cross-app intent router & user-consent broker on `logos-sdk-cpp v0.1.4`
+; (AD-3, AD-7, §2.5, BC-C3). Runs under `placement: "sandbox"` with `permissions: []`
+; (zero OS network, zero filesystem, zero process spawn).
+;
+; All events are map-valued, end in `_event` (<= 128 ASCII bytes), and carry zero
+; `_sensitive` fields (BC-C3, IFC §1.5). Secrets, receipts, and raw intent payloads
+; NEVER appear on broadcast events.
+
+intents.error_code =
+  "not-declared" /
+  "unavailable" /
+  "bad-request" /
+  "cancelled" /
+  "timeout" /
+  "failed" /
+  "unauthorised" /
+  "already-claimed" /
+  "unknown-handle" /
+  "rate-limited"
+
+intents.failure = {
+  code: intents.error_code,
+  ? detail: tstr .size (1..256),
+}
+
+intents.request_state = "pending" / "resolved"
+
+intents.request_kind =
+  "general" /
+  "confirm-install" /
+  "confirm-upgrade" /
+  "confirm-uninstall"
+
+intents.resolution_kind =
+  "approved" /
+  "denied" /
+  "cancelled" /
+  "failed" /
+  "expired"
+
+intents.intent_restriction = {
+  intent: tstr .size (3..64),
+  allowed_requesters: [* tstr .size (1..64)],
+}
+
+intents.intent_declaration = {
+  intent: tstr .size (3..64),
+  ? handoff: bool,
+  ? web: bool,
+}
+
+; --- Presenter & Handler Registration ---
+
+intents.register_presenter_request = {
+  display_name: tstr .size (1..128),
+  ? reserved_prefix: tstr .size (2..32),
+  ? provides: [* tstr .size (3..64)],
+  ? uses: [* tstr .size (3..64)],
+  ? restricted_intents: [* intents.intent_restriction],
+  ? secret: tstr .size (1..128),
+}
+
+intents.register_presenter_response =
+  { presenter_id: tstr .size (1..128), secret: tstr .size (1..128) } /
+  { failure: intents.failure }
+
+intents.register_handler_request = {
+  module_name: tstr .size (1..64),
+  display_name: tstr .size (1..128),
+  ? icon_source: tstr .size (0..512),
+  provides: [* intents.intent_declaration],
+  uses: [* tstr .size (3..64)],
+  ? secret: tstr .size (1..128),
+}
+
+intents.register_handler_response =
+  { registered: bool, revision: uint64 } /
+  { failure: intents.failure }
+
+intents.unregister_handler_request = {
+  module_name: tstr .size (1..64),
+  ? secret: tstr .size (1..128),
+}
+
+intents.unregister_handler_response =
+  { removed: bool } /
+  { failure: intents.failure }
+
+; --- Invoking Intents ---
+
+intents.invoke_intent_request = {
+  intent: tstr .size (3..64),
+  ? params_cbor: bstr .size (0..1048576),
+  ? target_provider: tstr .size (1..64),
+}
+
+intents.invoke_intent_response =
+  { handle: tstr .size (1..64), receipt: tstr .size (1..64), state: intents.request_state } /
+  { failure: intents.failure }
+
+; Authenticated package-install consent facts separated from display summary (BC-C5).
+intents.confirm_install_request = {
+  package_name: tstr .size (1..128),
+  version: tstr .size (1..64),
+  signer_kid: tstr .size (1..128),
+  ? requested_permissions: [* tstr .size (1..128)],
+  ? summary: tstr .size (0..512),
+}
+
+intents.confirm_install_response =
+  { handle: tstr .size (1..64), receipt: tstr .size (1..64), state: intents.request_state } /
+  { failure: intents.failure }
+
+intents.confirm_upgrade_request = {
+  package_name: tstr .size (1..128),
+  from_version: tstr .size (1..64),
+  to_version: tstr .size (1..64),
+  signer_kid: tstr .size (1..128),
+  ? added_permissions: [* tstr .size (1..128)],
+  ? summary: tstr .size (0..512),
+}
+
+intents.confirm_upgrade_response =
+  { handle: tstr .size (1..64), receipt: tstr .size (1..64), state: intents.request_state } /
+  { failure: intents.failure }
+
+intents.confirm_uninstall_request = {
+  package_name: tstr .size (1..128),
+  version: tstr .size (1..64),
+  ? summary: tstr .size (0..512),
+}
+
+intents.confirm_uninstall_response =
+  { handle: tstr .size (1..64), receipt: tstr .size (1..64), state: intents.request_state } /
+  { failure: intents.failure }
+
+; --- Presenter & Provider Responses ---
+
+intents.respond_intent_request = {
+  handle: tstr .size (1..64),
+  approved: bool,
+  ? result_cbor: bstr .size (0..1048576),
+  ? error_code: intents.error_code,
+  ? error_message: tstr .size (0..256),
+  ? secret: tstr .size (1..128),
+}
+
+intents.respond_intent_response =
+  { accepted: bool } /
+  { failure: intents.failure }
+
+; --- Querying Pending Intents & Polling / Cancelling Results ---
+
+intents.pending_intent = {
+  handle: tstr .size (1..64),
+  intent: tstr .size (3..64),
+  requester: tstr .size (1..128),
+  kind: intents.request_kind,
+  candidate_providers: [* tstr .size (1..64)],
+  created_ms: uint64,
+  ? params_cbor: bstr .size (0..1048576),
+  ? package_name: tstr .size (1..128),
+  ? version: tstr .size (1..64),
+  ? from_version: tstr .size (1..64),
+  ? signer_kid: tstr .size (1..128),
+  ? permissions: [* tstr .size (1..128)],
+  ? summary: tstr .size (0..512),
+}
+
+intents.list_pending_intents_request = {
+  ? secret: tstr .size (1..128),
+  ? intent_filter: tstr .size (1..64),
+}
+
+intents.list_pending_intents_response =
+  { items: [* intents.pending_intent] } /
+  { failure: intents.failure }
+
+intents.intent_outcome = {
+  approved: bool,
+  resolution: intents.resolution_kind,
+  ? responder: tstr .size (1..128),
+  ? result_cbor: bstr .size (0..1048576),
+  ? error_code: intents.error_code,
+  ? error_message: tstr .size (0..256),
+}
+
+intents.get_intent_result_request = {
+  handle: tstr .size (1..64),
+  receipt: tstr .size (1..64),
+}
+
+intents.get_intent_result_response =
+  { state: intents.request_state, ? outcome: intents.intent_outcome } /
+  { failure: intents.failure }
+
+intents.cancel_intent_request = {
+  handle: tstr .size (1..64),
+  receipt: tstr .size (1..64),
+}
+
+intents.cancel_intent_response =
+  { cancelled: bool } /
+  { failure: intents.failure }
+
+; --- Typed Map-Valued Events (BC-C3 Compliant, Zero _sensitive Fields) ---
+
+intents.intent_requested_event = {
+  handle: tstr .size (1..64),
+  intent: tstr .size (3..64),
+  requester: tstr .size (1..128),
+  kind: intents.request_kind,
+  created_ms: uint64,
+}
+
+intents.intent_resolved_event = {
+  handle: tstr .size (1..64),
+  intent: tstr .size (3..64),
+  resolution: intents.resolution_kind,
+  settled_ms: uint64,
+}

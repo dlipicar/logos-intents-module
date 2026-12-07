@@ -2,29 +2,11 @@
   "name": "intents_module",
   "display_name": "Intents",
   "version": "0.1.0",
-  "description": "Routes user-mediated requests between modules: who provides what, getting a person's attention, and results for the requester alone",
+  "description": "Sandboxed cross-app intent router and consent broker on logos-sdk-cpp v0.1.4 (placement: sandbox, permissions: [])",
   "author": "Logos Core Team",
   "type": "core",
   "category": "platform",
-  "main": "intents_module_plugin",
-  "dependencies": [],
-  "interface_dependencies": [
-    { "name": "intent_provider", "file": "contracts/intent_provider.lidl" }
-  ],
-  "nix": {
-    "packages": {
-      "build": ["boost"],
-      "runtime": ["boost"]
-    },
-    "external_libraries": [],
-    "cmake": {
-      "find_packages": ["Boost"],
-      "extra_sources": []
-    }
-  },
-  "interface": "universal",
-  "codegen": {
-    "impl_class": "IntentsModuleImpl",
-    "impl_header": "src/intents_module_impl.h"
-  }
+  "placement": "sandbox",
+  "permissions": [],
+  "contract": "contracts/intents_module.cddl"
 }
