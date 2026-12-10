@@ -101,7 +101,13 @@ intents.invoke_intent_response =
   { handle: tstr .size (1..64), receipt: tstr .size (1..64), state: intents.request_state } /
   { failure: intents.failure }
 
-; Authenticated package-install consent facts separated from display summary (BC-C5).
+; The confirmation requests (confirm_install, confirm_upgrade, confirm_uninstall)
+; carry the requester's words, not authenticated facts (Fable's condition 1: the
+; request names, the presenter verifies; Fable's basecamp-apps review, F5).
+; package_name and the versions name the package; signer_kid, requested_permissions,
+; added_permissions, summary and source are what the requester says. The presenter
+; shows as fact only what it reads from the Package Manager (inspect_package), and
+; summary apart from it, as the requester's text (BC-C5).
 ; [BC-C3] Where the package comes from: the Package Manager's `package_source`, its
 ; `lgx` arm (`storage` is a Package Manager binding, `object` that binding's
 ; locator). The shell passes it to `install_package` or `update_package` as it is,
