@@ -102,6 +102,47 @@
             cmakeFlags = [
               "-DLOGOS_GENERATED_DIR=${generated}"
             ];
+            # [G985] The module declares a configuration, so `lcn-conform` needs one to init it:
+            # `conformCheck` below passes it, as logos-sdk-cpp's own c3.nix does for its tuner.
+            runConform = false;
+          };
+
+          buildTestBin = ''
+            c++ -std=c++20 -O2 -Wall -Wextra -Wpedantic -Werror -pthread \
+              -I${./src} \
+              -I${logosSdkCpp}/include \
+              -I${generated} \
+              -I${pkgs.nlohmann_json}/include \
+              -o test_lcn_intents \
+              ${./tests/test_lcn_intents.cpp} \
+              ${./src/lcn_intents_engine.cpp} \
+              ${./src/intent_rules.cpp} \
+              ${lib.optionalString (!isDarwin) "-ldl"}
+          '';
+
+          # [G985] `lcn-conform check` with a valid configuration input, which the test binary
+          # prints (`--print-config`).
+          conformCheck = stdenv.mkDerivation {
+            name = "logos-intents-module-conform";
+            dontUnpack = true;
+            buildPhase = ''
+              set -eo pipefail
+              ${buildTestBin}
+              cfg=$(./test_lcn_intents --print-config)
+              test -n "$cfg"
+              ${lcnConform}/bin/lcn-conform check \
+                "${moduleLib}/lib/liblogos_intents_module.${ext}" \
+                --module:intents_module \
+                --desc:${generated}/intents_module.lcnbd \
+                --config:$cfg \
+                | tee report.txt
+              ! grep -q '^\[FAIL\]' report.txt
+              grep -q '^\[PASS\] init' report.txt
+            '';
+            installPhase = ''
+              mkdir -p $out
+              cp report.txt $out/
+            '';
           };
 
           # 3. C++20 unit + C ABI contract + typed CBOR event test suite
@@ -110,16 +151,7 @@
             dontUnpack = true;
             buildPhase = ''
               set -eo pipefail
-              c++ -std=c++20 -O2 -Wall -Wextra -Wpedantic -Werror -pthread \
-                -I${./src} \
-                -I${logosSdkCpp}/include \
-                -I${generated} \
-                -I${pkgs.nlohmann_json}/include \
-                -o test_lcn_intents \
-                ${./tests/test_lcn_intents.cpp} \
-                ${./src/lcn_intents_engine.cpp} \
-                ${./src/intent_rules.cpp} \
-                ${lib.optionalString (!isDarwin) "-ldl"}
+              ${buildTestBin}
               ./test_lcn_intents "${moduleLib}/lib/liblogos_intents_module.${ext}" | tee report.txt
               grep -q 'INTENTS_MODULE_TESTS_OK' report.txt
             '';
@@ -157,8 +189,8 @@
                   moduleLib
                   generated
                   unitAndContractTests
+                  conformCheck
                   ;
-                conformCheck = moduleLib.conformCheck;
               };
               meta = {
                 description = "Sandboxed cross-app intent router & consent broker (Logos Core Team)";
@@ -186,7 +218,7 @@
           checks = {
             describe-check = generated;
             logos-module-check = moduleLib;
-            lcn-conform = moduleLib.conformCheck;
+            lcn-conform = conformCheck;
             unit-and-contract-tests = unitAndContractTests;
             configuration-declaration = configDeclaration;
           };

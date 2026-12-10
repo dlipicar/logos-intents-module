@@ -381,6 +381,14 @@ std::vector<std::uint8_t> config_input(std::span<const std::uint8_t> value_bytes
     return cbor::encode(cbor::Value::map(std::move(env)));
 }
 
+// [G985] A valid configuration input; as hex, also for `lcn-conform check --config:` (flake.nix).
+std::vector<std::uint8_t> valid_config_input() {
+    ::intents_config::Config cfg;
+    cfg.presenter = "basecamp_bridge";
+    cfg.confirm_requesters = {"package_manager_ui_backend", "app_manager_ui_backend"};
+    return config_input(*logos::sdk::encode(cfg), 1u);
+}
+
 void test_c_abi_module_contract(const std::string& lib_path) {
     std::cout << "[2/3] Testing compiled shared module C ABI & typed CBOR events (" << lib_path << ")...\n";
 
@@ -454,10 +462,7 @@ void test_c_abi_module_contract(const std::string& lib_path) {
     }
 
     // Control: the same input with a value of the schema starts it.
-    ::intents_config::Config module_cfg;
-    module_cfg.presenter = "basecamp_bridge";
-    module_cfg.confirm_requesters = {"package_manager_ui_backend", "app_manager_ui_backend"};
-    const auto cfg_bytes = config_input(*logos::sdk::encode(module_cfg), 1u);
+    const auto cfg_bytes = valid_config_input();
     init_in.configuration_cbor = cfg_bytes.data();
     init_in.configuration_cbor_len = cfg_bytes.size();
 
@@ -597,6 +602,12 @@ void test_c_abi_module_contract(const std::string& lib_path) {
 }  // namespace
 
 int main(int argc, char** argv) {
+    if (argc == 2 && std::string(argv[1]) == "--print-config") {
+        static constexpr char kHex[] = "0123456789abcdef";
+        for (const std::uint8_t b : valid_config_input()) std::cout << kHex[b >> 4] << kHex[b & 0x0f];
+        std::cout << "\n";
+        return 0;
+    }
     test_engine_domain_and_security();
     test_engine_unconfigured();
     if (argc >= 2 && argv[1][0] != '\0') {
