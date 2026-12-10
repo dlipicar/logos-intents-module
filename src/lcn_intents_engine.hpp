@@ -224,7 +224,17 @@ struct ResolvedEvent {
     std::uint64_t settled_ms = 0;
 };
 
+// [G985] The module's protected configuration (`contracts/intents_config.cddl`): the one
+// instance that may register as presenter, and the instances that may ask the three
+// confirmation intents. Both are compared with the caller the Runtime authenticated.
+struct PresenterBinding {
+    std::string presenter;
+    std::set<std::string> confirm_requesters;
+};
+
 struct EngineConfig {
+    // Absent: no presenter can register and every confirmation fails closed.
+    std::optional<PresenterBinding> binding;
     std::uint64_t pending_ttl_ms = 30ull * 60ull * 1000ull;  // 30 min
     std::uint64_t result_ttl_ms = 10ull * 60ull * 1000ull;   // 10 min
     std::size_t max_entries_per_handler = 64u;
@@ -368,7 +378,6 @@ private:
     std::string reserved_prefix_;
     std::set<std::string> presenter_provides_;
     std::set<std::string> presenter_uses_;
-    std::map<std::string, std::set<std::string>> restrictions_;  // intent -> allowed requesters
 
     std::uint64_t next_revision_ = 0;
     std::map<std::string, HandlerRecord> handlers_;

@@ -3,6 +3,7 @@
 
 #include "lcn_intents_engine.hpp"
 #include "intents_module.hpp"
+#include "logos_types.h"
 
 #include <logos/sdk/abi.hpp>
 #include <logos/sdk/cbor.hpp>
@@ -13,6 +14,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <iostream>
+#include <span>
 #include <string>
 #include <utility>
 #include <vector>
@@ -45,6 +47,9 @@ void test_engine_domain_and_security() {
     logos_intents::EngineConfig cfg;
     cfg.pending_ttl_ms = 5000u;
     cfg.result_ttl_ms = 2000u;
+    // [G985] The configuration binds the presenter and the confirmation requesters.
+    cfg.binding = logos_intents::PresenterBinding{
+        "basecamp_bridge", {"package_manager_ui_backend", "app_manager_ui_backend"}};
 
     logos_intents::IntentsEngine engine(
         std::move(cb),
@@ -59,23 +64,37 @@ void test_engine_domain_and_security() {
         CHECK(!r.ok && r.failure.code == logos_intents::ErrorCode::Unavailable);
     }
 
-    // 2. Presenter claims once; second caller refused (`AlreadyClaimed`)
+    // 2. [G985] Only the configured instance presents, and the configuration, not the presenter,
+    //    names who may ask a confirmation.
     logos_intents::RegisterPresenterArgs pargs;
     pargs.display_name = "Basecamp\x07\u202EShell";
     pargs.reserved_prefix = "basecamp.";
     pargs.provides = {"basecamp.open_url"};
-    pargs.restricted_intents = {
-        {"basecamp.confirm_install", {"package_manager_ui_backend", "app_manager_ui_backend"}},
-        {"basecamp.confirm_upgrade", {"package_manager_ui_backend"}},
-        {"basecamp.confirm_uninstall", {"package_manager_ui_backend", "app_manager_ui_backend"}},
-    };
+
+    // Another instance cannot claim, even first.
+    const auto rogue_first = engine.register_presenter("rogue_module", pargs);
+    CHECK(!rogue_first.ok && rogue_first.failure.code == logos_intents::ErrorCode::Unauthorised);
+
+    // The configured presenter's request naming restricted_intents is refused, and claims nothing.
+    {
+        auto with_restrictions = pargs;
+        with_restrictions.restricted_intents = {{"basecamp.confirm_install", {"chat_ui_backend"}}};
+        const auto r = engine.register_presenter("basecamp_bridge", with_restrictions);
+        CHECK(!r.ok && r.failure.code == logos_intents::ErrorCode::BadRequest);
+    }
+
+    // Control: the same caller without restricted_intents claims.
     const auto claim1 = engine.register_presenter("basecamp_bridge", pargs);
     CHECK(claim1.ok);
     CHECK(claim1.presenter_id == "basecamp_bridge");
     CHECK(!claim1.secret.empty());
 
     const auto claim2 = engine.register_presenter("rogue_module", pargs);
-    CHECK(!claim2.ok && claim2.failure.code == logos_intents::ErrorCode::AlreadyClaimed);
+    CHECK(!claim2.ok && claim2.failure.code == logos_intents::ErrorCode::Unauthorised);
+
+    // The configured presenter again, without its secret: already claimed.
+    const auto claim3 = engine.register_presenter("basecamp_bridge", pargs);
+    CHECK(!claim3.ok && claim3.failure.code == logos_intents::ErrorCode::AlreadyClaimed);
 
     // Same presenter can update declarations using its secret
     pargs.secret = claim1.secret;
@@ -129,6 +148,11 @@ void test_engine_domain_and_security() {
         auto denied = engine.confirm_install("chat_ui_backend",
                                              {"storage_ui", "1.0.0", "kid-abc", {"net-outbound"}, "Install Storage UI"});
         CHECK(!denied.ok && denied.failure.code == logos_intents::ErrorCode::Unauthorised);
+        auto denied_up = engine.confirm_upgrade("chat_ui_backend",
+                                                {"storage_ui", "1.0.0", "1.1.0", "kid-abc", {}, std::nullopt});
+        CHECK(!denied_up.ok && denied_up.failure.code == logos_intents::ErrorCode::Unauthorised);
+        auto denied_rm = engine.confirm_uninstall("chat_ui_backend", {"storage_ui", "1.0.0", std::nullopt});
+        CHECK(!denied_rm.ok && denied_rm.failure.code == logos_intents::ErrorCode::Unauthorised);
 
         // Authorized PM backend succeeds and emits intent_requested_event
         const std::size_t ev_before = req_events.size();
@@ -305,6 +329,58 @@ struct CabiHarness {
     }
 };
 
+// [G985] With no configuration nobody presents, and every confirmation fails closed.
+void test_engine_unconfigured() {
+    std::cout << "[1b/3] Testing an IntentsEngine with no presenter binding...\n";
+    logos_intents::IntentsEngine engine;
+    logos_intents::RegisterPresenterArgs pargs;
+    pargs.display_name = "Basecamp";
+    for (const char* who : {"basecamp_bridge", "basecamp_shell", "package_manager_ui_backend"}) {
+        const auto r = engine.register_presenter(who, pargs);
+        CHECK(!r.ok && r.failure.code == logos_intents::ErrorCode::Unauthorised);
+    }
+    const auto ci = engine.confirm_install("package_manager_ui_backend",
+                                           {"demo_pkg", "1.0.0", "kid-1", {}, std::nullopt});
+    CHECK(!ci.ok);
+
+    // Control: the same engine, bound, lets the same callers claim and ask.
+    logos_intents::EngineConfig cfg;
+    cfg.binding = logos_intents::PresenterBinding{
+        "basecamp_bridge", {"package_manager_ui_backend", "app_manager_ui_backend"}};
+    logos_intents::IntentsEngine bound({}, {}, {}, cfg);
+    CHECK(bound.register_presenter("basecamp_bridge", pargs).ok);
+    const auto ci2 = bound.confirm_install("package_manager_ui_backend",
+                                           {"demo_pkg", "1.0.0", "kid-1", {}, std::nullopt});
+    CHECK(ci2.ok && ci2.state == logos_intents::RequestState::Pending);
+    const auto up = bound.confirm_upgrade("app_manager_ui_backend",
+                                          {"demo_pkg", "1.0.0", "1.1.0", "kid-1", {}, std::nullopt});
+    CHECK(up.ok && up.state == logos_intents::RequestState::Pending);
+    const auto rm = bound.confirm_uninstall("app_manager_ui_backend", {"demo_pkg", "1.0.0", std::nullopt});
+    CHECK(rm.ok && rm.state == logos_intents::RequestState::Pending);
+    // A third party is still refused by the bound engine.
+    const auto third = bound.confirm_install("chat_ui_backend", {"demo_pkg", "1.0.0", "kid-1", {}, std::nullopt});
+    CHECK(!third.ok && third.failure.code == logos_intents::ErrorCode::Unauthorised);
+}
+
+// [G985] A `logos.module_configuration.configuration_input` for the module's own schema
+// (CONFIG §6), as the Runtime hands one to `init`.
+std::vector<std::uint8_t> config_input(std::span<const std::uint8_t> value_bytes, std::uint64_t revision) {
+    namespace cbor = logos::sdk::cbor;
+    const auto& roots = logos::sdk::gen::desc_intents_module::configuration_roots;
+    std::vector<cbor::Entry> commit;
+    commit.push_back(
+        {cbor::Value::text("commitment_model"), cbor::Value::text(LOGOS_SCHEMA_COMMITMENT_COMMITMENT_MODEL_LITERAL)});
+    commit.push_back({cbor::Value::text("hash_profile"), cbor::Value::text(LOGOS_SCHEMA_COMMITMENT_HASH_PROFILE_LITERAL)});
+    commit.push_back({cbor::Value::text("hash_suite"), cbor::Value::text(LOGOS_SCHEMA_COMMITMENT_HASH_SUITE_LITERAL)});
+    commit.push_back({cbor::Value::text("schema_root"), cbor::Value::bytes(roots.schema_root)});
+    commit.push_back({cbor::Value::text("schema_subtree_root"), cbor::Value::bytes(roots.subtree_root)});
+    std::vector<cbor::Entry> env;
+    env.push_back({cbor::Value::text("schema_commitment"), cbor::Value::map(std::move(commit))});
+    env.push_back({cbor::Value::text("value"), cbor::Value::bytes(value_bytes)});
+    env.push_back({cbor::Value::text("value_revision"), cbor::Value::uint(revision)});
+    return cbor::encode(cbor::Value::map(std::move(env)));
+}
+
 void test_c_abi_module_contract(const std::string& lib_path) {
     std::cout << "[2/3] Testing compiled shared module C ABI & typed CBOR events (" << lib_path << ")...\n";
 
@@ -355,6 +431,36 @@ void test_c_abi_module_contract(const std::string& lib_path) {
     init_in.state_dir = nullptr;  // zero filesystem needed!
     init_in.invocation_access = logos_invocation_access_t{&inv_ctx, &CabiHarness::stub_current};
 
+    // [G985] The module declares a configuration: no init without one, nor with a value that
+    // is not its schema's.
+    {
+        void* none = nullptr;
+        const logos_result_t r = fn_init(&init_in, &none);
+        CHECK(r.code != LOGOS_OK && none == nullptr);
+
+        std::vector<std::uint8_t> partial;  // { presenter } with no confirm_requesters
+        {
+            logos::sdk::cbor::Writer w(partial);
+            w.map(1);
+            w.text("presenter");
+            w.text("basecamp_bridge");
+        }
+        const auto bad = config_input(partial, 1u);
+        init_in.configuration_cbor = bad.data();
+        init_in.configuration_cbor_len = bad.size();
+        void* wrong = nullptr;
+        const logos_result_t r2 = fn_init(&init_in, &wrong);
+        CHECK(r2.code != LOGOS_OK && wrong == nullptr);
+    }
+
+    // Control: the same input with a value of the schema starts it.
+    ::intents_config::Config module_cfg;
+    module_cfg.presenter = "basecamp_bridge";
+    module_cfg.confirm_requesters = {"package_manager_ui_backend", "app_manager_ui_backend"};
+    const auto cfg_bytes = config_input(*logos::sdk::encode(module_cfg), 1u);
+    init_in.configuration_cbor = cfg_bytes.data();
+    init_in.configuration_cbor_len = cfg_bytes.size();
+
     void* instance = nullptr;
     const logos_result_t ir = fn_init(&init_in, &instance);
     CHECK(ir.code == LOGOS_OK && instance != nullptr);
@@ -370,10 +476,17 @@ void test_c_abi_module_contract(const std::string& lib_path) {
         return out;
     };
 
-    // 1. Register presenter (`basecamp_bridge`)
+    // 1. Register presenter (`basecamp_bridge`); [G985] another instance is refused first.
     ::intents::Register_presenter_request preq;
     preq.display_name = "Logos Basecamp";
     preq.reserved_prefix = "basecamp.";
+    {
+        auto rraw0 = call("rogue_module", "register_presenter", *logos::sdk::encode(preq));
+        auto rdec0 = logos::sdk::decode<::intents::Register_presenter_response>(rraw0);
+        CHECK(rdec0.has_value());
+        auto* rfail = std::get_if<::intents::Register_presenter_response_AR_Map_failure>(&rdec0->arm);
+        CHECK(rfail != nullptr && rfail->failure.code == ::intents::Error_code::Unauthorised);
+    }
     auto praw = call("basecamp_bridge", "register_presenter", *logos::sdk::encode(preq));
     auto pdec = logos::sdk::decode<::intents::Register_presenter_response>(praw);
     CHECK(pdec.has_value());
@@ -381,13 +494,21 @@ void test_c_abi_module_contract(const std::string& lib_path) {
     CHECK(pok != nullptr);
     const std::string secret = pok->secret;
 
-    // 2. Confirm install (`package_manager_ui_backend`)
+    // 2. Confirm install (`package_manager_ui_backend`); [G985] an unconfigured requester first.
     ::intents::Confirm_install_request creq;
     creq.package_name = "blockchain_ui";
     creq.version = "0.2.0";
     creq.signer_kid = "slh-dsa-release-01";
     creq.requested_permissions = std::vector<std::string>{"net-outbound"};
     creq.summary = "Install Blockchain UI";
+    {
+        auto craw0 = call("chat_ui_backend", "confirm_install", *logos::sdk::encode(creq));
+        auto cdec0 = logos::sdk::decode<::intents::Confirm_install_response>(craw0);
+        CHECK(cdec0.has_value());
+        auto* cfail = std::get_if<::intents::Confirm_install_response_AR_Map_failure>(&cdec0->arm);
+        CHECK(cfail != nullptr && cfail->failure.code == ::intents::Error_code::Unauthorised);
+        CHECK(CabiHarness::published_events.empty());
+    }
     auto craw = call("package_manager_ui_backend", "confirm_install", *logos::sdk::encode(creq));
     auto cdec = logos::sdk::decode<::intents::Confirm_install_response>(craw);
     CHECK(cdec.has_value());
@@ -477,6 +598,7 @@ void test_c_abi_module_contract(const std::string& lib_path) {
 
 int main(int argc, char** argv) {
     test_engine_domain_and_security();
+    test_engine_unconfigured();
     if (argc >= 2 && argv[1][0] != '\0') {
         test_c_abi_module_contract(argv[1]);
     } else {

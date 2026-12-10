@@ -157,11 +157,23 @@ Resp pack_invoke_result(const logos_intents::InvokeResult& r) {
     return resp;
 }
 
+// [G985] The module's configuration (`contracts/intents_config.cddl`, root `intents_config.config`):
+// protected input, which the SDK checked against that schema before `create` runs. The
+// module cannot start without one.
+logos_intents::EngineConfig engine_config_of(const ::intents_config::Config& config) {
+    logos_intents::PresenterBinding binding;
+    binding.presenter = config.presenter;
+    binding.confirm_requesters.insert(config.confirm_requesters.begin(), config.confirm_requesters.end());
+    logos_intents::EngineConfig cfg;
+    cfg.binding = std::move(binding);
+    return cfg;
+}
+
 class IntentsModule final : public IntentsModuleBase {
 public:
-    explicit IntentsModule(Services services)
+    IntentsModule(Services services, logos_intents::EngineConfig config)
         : services_(services),
-          engine_(make_callbacks(services_)) {}
+          engine_(make_callbacks(services_), {}, {}, std::move(config)) {}
 
     void destroy() noexcept override {}
 
@@ -445,8 +457,9 @@ namespace logos {
 namespace module LOGOS_SDK_HIDDEN {
 
 ::logos::sdk::Result<std::unique_ptr<IntentsModuleBase>> create_intents_module(
-    const ::logos::sdk::ModuleInit& init) {
-    return std::unique_ptr<IntentsModuleBase>(std::make_unique<IntentsModule>(init.services));
+    const ::logos::sdk::ModuleInit& init, const ::intents_config::Config& config) {
+    return std::unique_ptr<IntentsModuleBase>(
+        std::make_unique<IntentsModule>(init.services, engine_config_of(config)));
 }
 
 }  // namespace module

@@ -55,11 +55,15 @@
 
               lcn-common describe \
                 --out:$out \
+                --configuration:${./contracts/intents_config.cddl} \
+                --configuration-root:${configRoot} \
                 ${./contracts/intents_module.cddl}
 
               lcn-common describe \
                 --check \
                 --out:$out \
+                --configuration:${./contracts/intents_config.cddl} \
+                --configuration-root:${configRoot} \
                 ${./contracts/intents_module.cddl}
 
               logos-cpp-gen render $out/intents_module.lcnbd --out:$out
@@ -125,6 +129,26 @@
             '';
           };
 
+          # [G985] The configuration declaration (CONFIG §2) a deployment writes into this module's
+          # `modules` entry, made from the roots `lcn-common describe` computed above.
+          configRoot = "intents_config.config";
+          configDeclaration = pkgs.runCommand "intents-module-configuration-declaration"
+            {
+              nativeBuildInputs = [ stdenv.cc ];
+            }
+            ''
+              set -euo pipefail
+              c++ -std=c++20 -O2 -Wall -Wextra -Wpedantic -Werror \
+                -I${logosSdkCpp}/include \
+                -I${generated} \
+                -o config_declaration \
+                ${./tools/config_declaration.cpp}
+              mkdir -p $out/share/logos-core
+              ./config_declaration ${./contracts/intents_config.cddl} ${configRoot} \
+                $out/share/logos-core/configuration-declaration.cbor
+              test -s $out/share/logos-core/configuration-declaration.cbor
+            '';
+
           # 4. Packaged module output
           intents-module = pkgs.runCommand "intents-module"
             {
@@ -148,6 +172,10 @@
               cp ${./contracts/intents_module.cddl} $out/contracts/intents_module.cddl
               cp ${generated}/intents_module.lcnbd $out/intents_module.lcnbd
               cp ${generated}/intents_module.root $out/intents_module.root
+              cp ${./contracts/intents_config.cddl} $out/contracts/intents_config.cddl
+              mkdir -p $out/share/logos-core
+              cp ${configDeclaration}/share/logos-core/configuration-declaration.cbor \
+                $out/share/logos-core/configuration-declaration.cbor
             '';
         in
         {
@@ -160,6 +188,7 @@
             logos-module-check = moduleLib;
             lcn-conform = moduleLib.conformCheck;
             unit-and-contract-tests = unitAndContractTests;
+            configuration-declaration = configDeclaration;
           };
           devShells.default = pkgs.mkShell {
             packages = [

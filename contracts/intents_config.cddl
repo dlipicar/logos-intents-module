@@ -1,0 +1,11 @@
+; The configuration of intents_module (DECISIONS G985; the Basecamp per-app plan
+; §2.4; Fable's basecamp-builtin-backends ruling, item 4). Protected input, changed offline
+; only: the one instance that may register as presenter, and the instances that may ask
+; the three confirmation intents (confirm_install, confirm_upgrade, confirm_uninstall).
+; The module compares both with the caller the Runtime authenticated, never with a field
+; of a request. register_presenter's restricted_intents is refused: this binds them.
+
+intents_config.config = {
+  presenter: tstr .size (1..128),
+  confirm_requesters: [* tstr .size (1..128)],
+}

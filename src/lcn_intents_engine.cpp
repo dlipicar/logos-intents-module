@@ -119,9 +119,14 @@ bool IntentsEngine::is_reserved_namespace_locked(const std::string& intent) cons
 
 bool IntentsEngine::requester_allowed_locked(const std::string& intent,
                                              const std::string& requester) const noexcept {
-    const auto it = restrictions_.find(intent);
-    if (it == restrictions_.end()) return true;
-    return it->second.count(requester) > 0u;
+    // [G985] The three confirmations are asked only by the instances the configuration
+    // names; with no configuration, by none. Other intents are limited by the
+    // Capability Authority's grants alone.
+    if (intent == kIntentConfirmInstall || intent == kIntentConfirmUpgrade ||
+        intent == kIntentConfirmUninstall) {
+        return cfg_.binding.has_value() && cfg_.binding->confirm_requesters.count(requester) > 0u;
+    }
+    return true;
 }
 
 bool IntentsEngine::requester_declares_use_locked(const std::string& requester,
@@ -274,6 +279,17 @@ RegisterPresenterResult IntentsEngine::register_presenter(const std::string& cal
         res.failure = {ErrorCode::Unauthorised, "missing caller identity"};
         return res;
     }
+    // [G985] Only the instance the configuration names presents, whoever asks first.
+    if (!cfg_.binding.has_value() || caller_id != cfg_.binding->presenter) {
+        res.failure = {ErrorCode::Unauthorised, "only the configured presenter may register"};
+        return res;
+    }
+    // [G985] Who may ask a confirmation is the configuration's, not the presenter's.
+    if (!args.restricted_intents.empty()) {
+        res.failure = {ErrorCode::BadRequest,
+                       "restricted_intents is not accepted: the module's configuration binds them"};
+        return res;
+    }
 
     std::vector<ResolvedEvent> resolved_evs;
     {
@@ -320,22 +336,6 @@ RegisterPresenterResult IntentsEngine::register_presenter(const std::string& cal
             uses.insert(u);
         }
 
-        std::map<std::string, std::set<std::string>> new_restrictions;
-        for (const auto& r : args.restricted_intents) {
-            if (!intents::isValidName(r.intent) || r.allowed_requesters.empty()) {
-                res.failure = {ErrorCode::BadRequest, "invalid intent_restriction entry"};
-                return res;
-            }
-            auto& set = new_restrictions[r.intent];
-            for (const auto& mod : r.allowed_requesters) {
-                if (!intents::isValidPackageName(mod)) {
-                    res.failure = {ErrorCode::BadRequest, "invalid requester name in intent_restriction"};
-                    return res;
-                }
-                set.insert(mod);
-            }
-        }
-
         if (!presenter_claimed_) {
             presenter_claimed_ = true;
             presenter_caller_id_ = caller_id;
@@ -345,7 +345,6 @@ RegisterPresenterResult IntentsEngine::register_presenter(const std::string& cal
         reserved_prefix_ = std::move(prefix);
         presenter_provides_ = std::move(provides);
         presenter_uses_ = std::move(uses);
-        restrictions_ = std::move(new_restrictions);
 
         // Strip any package-provided intents that now collide with the reserved prefix.
         if (!reserved_prefix_.empty()) {
