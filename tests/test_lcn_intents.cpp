@@ -643,7 +643,7 @@ void test_c_abi_module_contract(const std::string& lib_path) {
     auto* cok = std::get_if<::intents::Confirm_install_response_AR_Map_handle_receipt_state>(&cdec->arm);
     CHECK(cok != nullptr && cok->state == ::intents::Request_state::Pending);
 
-    // Verify map-valued `intents.intent_requested_event` was published and decodes cleanly (BC-C3)
+    // Verify map-valued `intents.intent_requested_event` was published and decodes cleanly ([G986])
     CHECK(CabiHarness::published_events.size() == 1u);
     CHECK(CabiHarness::published_events[0].first == "intents.intent_requested_event");
     auto ev_req = logos::sdk::decode<::intents::Intent_requested_event>(CabiHarness::published_events[0].second);
@@ -680,7 +680,7 @@ void test_c_abi_module_contract(const std::string& lib_path) {
     auto* rok = std::get_if<::intents::Respond_intent_response_AR_Map_accepted>(&rdec->arm);
     CHECK(rok != nullptr && rok->accepted);
 
-    // Verify map-valued `intents.intent_resolved_event` was published and decodes cleanly (BC-C3)
+    // Verify map-valued `intents.intent_resolved_event` was published and decodes cleanly ([G986])
     CHECK(CabiHarness::published_events.size() == 2u);
     CHECK(CabiHarness::published_events[1].first == "intents.intent_resolved_event");
     auto ev_res = logos::sdk::decode<::intents::Intent_resolved_event>(CabiHarness::published_events[1].second);

@@ -2,8 +2,9 @@
 //
 // Runs under `placement: "sandbox"` with `permissions: []` (zero OS network,
 // zero filesystem I/O, zero process spawn). Exposes typed CBOR methods and
-// BC-C3 compliant map-valued events (`intents.intent_requested_event`,
-// `intents.intent_resolved_event`, zero `_sensitive` fields).
+// map-valued events (`intents.intent_requested_event`,
+// `intents.intent_resolved_event`; [SPEC INTERFACE §1.5]) that carry no
+// secret ([G986]).
 
 #include "intents_module.hpp"
 

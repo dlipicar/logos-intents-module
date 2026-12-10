@@ -12,7 +12,7 @@
 // - Receipt-gated requester-only result retrieval (constant-time receipt check).
 // - Display-safe sanitization of untrusted labels (`displaySafe` from `intent_rules.h`).
 // - Per-requester token-bucket rate limiting and bounded open/settled tables.
-// - Zero secrets, receipts, or raw payloads on broadcast events (`BC-C3`).
+// - Zero secrets, receipts, or raw payloads on broadcast events ([G986]).
 
 #include <cstdint>
 #include <functional>
