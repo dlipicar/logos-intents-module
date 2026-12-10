@@ -664,6 +664,7 @@ InvokeResult IntentsEngine::confirm_install(const std::string& caller_id,
     req.signer_kid = args.signer_kid;
     req.permissions = args.requested_permissions;
     req.summary = args.summary;
+    req.source = args.source;
     return submit_confirmation(caller_id, kIntentConfirmInstall, RequestKind::ConfirmInstall, std::move(req));
 }
 
@@ -676,6 +677,7 @@ InvokeResult IntentsEngine::confirm_upgrade(const std::string& caller_id,
     req.signer_kid = args.signer_kid;
     req.permissions = args.added_permissions;
     req.summary = args.summary;
+    req.source = args.source;
     return submit_confirmation(caller_id, kIntentConfirmUpgrade, RequestKind::ConfirmUpgrade, std::move(req));
 }
 
@@ -807,6 +809,7 @@ ListPendingResult IntentsEngine::list_pending_intents(const std::string& caller_
             item.signer_kid = r.signer_kid;
             item.permissions = r.permissions;
             item.summary = r.summary;
+            item.source = r.source;
             res.items.push_back(std::move(item));
         }
 

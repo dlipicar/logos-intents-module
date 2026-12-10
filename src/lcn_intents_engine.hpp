@@ -120,12 +120,24 @@ struct InvokeIntentArgs {
     std::optional<std::string> target_provider;
 };
 
+// [BC-C3] Where a confirmed install or upgrade comes from: the Package Manager's
+// `package_source`, `lgx` arm. Carried to the presenter as the requester gave it;
+// the shell passes it to the Package Manager unchanged (Fable's built-in-backends
+// ruling, condition 1).
+struct PackageSource {
+    std::string storage;
+    std::vector<std::uint8_t> object;
+    std::optional<std::vector<std::uint8_t>> provenance_object;
+    friend bool operator==(const PackageSource&, const PackageSource&) = default;
+};
+
 struct ConfirmInstallArgs {
     std::string package_name;
     std::string version;
     std::string signer_kid;
     std::vector<std::string> requested_permissions;
     std::optional<std::string> summary;
+    std::optional<PackageSource> source;
 };
 
 struct ConfirmUpgradeArgs {
@@ -135,6 +147,7 @@ struct ConfirmUpgradeArgs {
     std::string signer_kid;
     std::vector<std::string> added_permissions;
     std::optional<std::string> summary;
+    std::optional<PackageSource> source;
 };
 
 struct ConfirmUninstallArgs {
@@ -180,6 +193,7 @@ struct PendingIntentItem {
     std::optional<std::string> signer_kid;
     std::vector<std::string> permissions;
     std::optional<std::string> summary;
+    std::optional<PackageSource> source;
 };
 
 struct ListPendingResult {
@@ -333,6 +347,7 @@ private:
         std::optional<std::string> signer_kid;
         std::vector<std::string> permissions;
         std::optional<std::string> summary;
+        std::optional<PackageSource> source;
     };
 
     struct SettledRecord {

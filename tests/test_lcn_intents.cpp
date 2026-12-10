@@ -60,7 +60,7 @@ void test_engine_domain_and_security() {
     // 1. Before presenter claims, requests are refused (`Unavailable`)
     {
         auto r = engine.confirm_install("package_manager_ui_backend",
-                                        {"demo_pkg", "1.0.0", "kid-1", {}, std::nullopt});
+                                        {"demo_pkg", "1.0.0", "kid-1", {}, std::nullopt, std::nullopt});
         CHECK(!r.ok && r.failure.code == logos_intents::ErrorCode::Unavailable);
     }
 
@@ -144,10 +144,10 @@ void test_engine_domain_and_security() {
     {
         // Unlisted module refused
         auto denied = engine.confirm_install("chat_ui_backend",
-                                             {"storage_ui", "1.0.0", "kid-abc", {"net-outbound"}, "Install Storage UI"});
+                                             {"storage_ui", "1.0.0", "kid-abc", {"net-outbound"}, "Install Storage UI", std::nullopt});
         CHECK(!denied.ok && denied.failure.code == logos_intents::ErrorCode::Unauthorised);
         auto denied_up = engine.confirm_upgrade("chat_ui_backend",
-                                                {"storage_ui", "1.0.0", "1.1.0", "kid-abc", {}, std::nullopt});
+                                                {"storage_ui", "1.0.0", "1.1.0", "kid-abc", {}, std::nullopt, std::nullopt});
         CHECK(!denied_up.ok && denied_up.failure.code == logos_intents::ErrorCode::Unauthorised);
         auto denied_rm = engine.confirm_uninstall("chat_ui_backend", {"storage_ui", "1.0.0", std::nullopt});
         CHECK(!denied_rm.ok && denied_rm.failure.code == logos_intents::ErrorCode::Unauthorised);
@@ -155,7 +155,7 @@ void test_engine_domain_and_security() {
         // Authorized PM backend succeeds and emits intent_requested_event
         const std::size_t ev_before = req_events.size();
         auto ci = engine.confirm_install("package_manager_ui_backend",
-                                         {"storage_ui", "1.0.0", "kid-abc", {"fs-read"}, "Install\x1BStorage"});
+                                         {"storage_ui", "1.0.0", "kid-abc", {"fs-read"}, "Install\x1BStorage", std::nullopt});
         CHECK(ci.ok && ci.state == logos_intents::RequestState::Pending);
         CHECK(req_events.size() == ev_before + 1u);
         CHECK(req_events.back().handle == ci.handle);
@@ -237,7 +237,7 @@ void test_engine_domain_and_security() {
     // 6. Cancellation & TTL expiration
     {
         auto u1 = engine.confirm_upgrade("package_manager_ui_backend",
-                                         {"storage_ui", "1.0.0", "1.1.0", "kid-abc", {}, std::nullopt});
+                                         {"storage_ui", "1.0.0", "1.1.0", "kid-abc", {}, std::nullopt, std::nullopt});
         CHECK(u1.ok);
         auto c = engine.cancel_intent("package_manager_ui_backend", u1.handle, u1.receipt);
         CHECK(c.ok && c.cancelled);
@@ -338,7 +338,7 @@ void test_engine_unconfigured() {
         CHECK(!r.ok && r.failure.code == logos_intents::ErrorCode::Unauthorised);
     }
     const auto ci = engine.confirm_install("package_manager_ui_backend",
-                                           {"demo_pkg", "1.0.0", "kid-1", {}, std::nullopt});
+                                           {"demo_pkg", "1.0.0", "kid-1", {}, std::nullopt, std::nullopt});
     CHECK(!ci.ok);
 
     // Control: the same engine, bound, lets the same callers claim and ask.
@@ -348,15 +348,15 @@ void test_engine_unconfigured() {
     logos_intents::IntentsEngine bound({}, {}, {}, cfg);
     CHECK(bound.register_presenter("basecamp_bridge", pargs).ok);
     const auto ci2 = bound.confirm_install("package_manager_ui_backend",
-                                           {"demo_pkg", "1.0.0", "kid-1", {}, std::nullopt});
+                                           {"demo_pkg", "1.0.0", "kid-1", {}, std::nullopt, std::nullopt});
     CHECK(ci2.ok && ci2.state == logos_intents::RequestState::Pending);
     const auto up = bound.confirm_upgrade("app_manager_ui_backend",
-                                          {"demo_pkg", "1.0.0", "1.1.0", "kid-1", {}, std::nullopt});
+                                          {"demo_pkg", "1.0.0", "1.1.0", "kid-1", {}, std::nullopt, std::nullopt});
     CHECK(up.ok && up.state == logos_intents::RequestState::Pending);
     const auto rm = bound.confirm_uninstall("app_manager_ui_backend", {"demo_pkg", "1.0.0", std::nullopt});
     CHECK(rm.ok && rm.state == logos_intents::RequestState::Pending);
     // A third party is still refused by the bound engine.
-    const auto third = bound.confirm_install("chat_ui_backend", {"demo_pkg", "1.0.0", "kid-1", {}, std::nullopt});
+    const auto third = bound.confirm_install("chat_ui_backend", {"demo_pkg", "1.0.0", "kid-1", {}, std::nullopt, std::nullopt});
     CHECK(!third.ok && third.failure.code == logos_intents::ErrorCode::Unauthorised);
 }
 
@@ -375,7 +375,7 @@ void test_engine_presenter_restart() {
     const auto first = engine.register_presenter("basecamp_bridge", pargs);
     CHECK(first.ok && !first.secret.empty());
     const auto ci = engine.confirm_install("package_manager_ui_backend",
-                                           {"demo_pkg", "1.0.0", "kid-1", {}, std::nullopt});
+                                           {"demo_pkg", "1.0.0", "kid-1", {}, std::nullopt, std::nullopt});
     CHECK(ci.ok && ci.state == logos_intents::RequestState::Pending);
 
     // The planted control: registering again with the secret changes nothing pending.
@@ -400,7 +400,7 @@ void test_engine_presenter_restart() {
 
     // The old secret no longer answers a sheet; the new one does.
     const auto ci2 = engine.confirm_install("package_manager_ui_backend",
-                                            {"demo_pkg", "1.0.1", "kid-1", {}, std::nullopt});
+                                            {"demo_pkg", "1.0.1", "kid-1", {}, std::nullopt, std::nullopt});
     CHECK(ci2.ok);
     logos_intents::RespondIntentArgs resp;
     resp.handle = ci2.handle;
@@ -446,8 +446,40 @@ void test_engine_restricted_intents() {
     const auto open_url = engine.invoke_intent("chat_ui_backend", {"basecamp.open_url", std::nullopt, std::nullopt});
     CHECK(open_url.ok && open_url.state == logos_intents::RequestState::Pending);
     // The confirmations keep their own list: the launch requester may not ask one.
-    const auto conf = engine.confirm_install("app_manager_ui_backend", {"demo_pkg", "1.0.0", "kid-1", {}, std::nullopt});
+    const auto conf = engine.confirm_install("app_manager_ui_backend", {"demo_pkg", "1.0.0", "kid-1", {}, std::nullopt, std::nullopt});
     CHECK(!conf.ok && conf.failure.code == logos_intents::ErrorCode::Unauthorised);
+}
+
+void test_engine_package_source() {
+    std::cout << "[1e/3] Testing a confirmation's package source (BC-C3; Fable's condition 1)...\n";
+    logos_intents::EngineConfig cfg;
+    cfg.binding = logos_intents::PresenterBinding{"basecamp_bridge", {"package_manager_ui_backend"}, {}};
+    logos_intents::IntentsEngine engine({}, {}, {}, cfg);
+    logos_intents::RegisterPresenterArgs pargs;
+    pargs.display_name = "Basecamp";
+    pargs.reserved_prefix = "basecamp.";
+    const auto claim = engine.register_presenter("basecamp_bridge", pargs);
+    CHECK(claim.ok);
+    const logos_intents::PackageSource src{"https", {0x68, 0x74, 0x74, 0x70, 0x73}, std::vector<std::uint8_t>{0x01}};
+    logos_intents::ConfirmInstallArgs with{"demo_pkg", "1.0.0", "kid-1", {}, std::nullopt, src};
+    logos_intents::ConfirmUpgradeArgs up{"demo_pkg", "1.0.0", "1.1.0", "kid-1", {}, std::nullopt, src};
+    // The planted control: the same install with no source.
+    logos_intents::ConfirmInstallArgs without{"other_pkg", "1.0.0", "kid-1", {}, std::nullopt, std::nullopt};
+    CHECK(engine.confirm_install("package_manager_ui_backend", with).ok);
+    CHECK(engine.confirm_upgrade("package_manager_ui_backend", up).ok);
+    CHECK(engine.confirm_install("package_manager_ui_backend", without).ok);
+    const auto list = engine.list_pending_intents("basecamp_bridge", claim.secret, std::nullopt);
+    CHECK(list.ok && list.items.size() == 3u);
+    int with_source = 0;
+    for (const auto& item : list.items) {
+        if (item.package_name == std::optional<std::string>{"other_pkg"}) {
+            CHECK(!item.source.has_value());
+        } else {
+            CHECK(item.source.has_value() && *item.source == src);
+            ++with_source;
+        }
+    }
+    CHECK(with_source == 2);
 }
 
 // [G985] A `logos.module_configuration.configuration_input` for the module's own schema
@@ -629,6 +661,11 @@ void test_c_abi_module_contract(const std::string& lib_path) {
     creq.signer_kid = "slh-dsa-release-01";
     creq.requested_permissions = std::vector<std::string>{"net-outbound"};
     creq.summary = "Install Blockchain UI";
+    // [BC-C3] Where it comes from: the Package Manager's `lgx` source, kept as given.
+    ::intents::Package_source csrc;
+    csrc.storage = "local";
+    csrc.object = std::vector<std::uint8_t>{0x6c, 0x67, 0x78, 0x2f, 0x62, 0x63};
+    creq.source = csrc;
     {
         auto craw0 = call("chat_ui_backend", "confirm_install", *logos::sdk::encode(creq));
         auto cdec0 = logos::sdk::decode<::intents::Confirm_install_response>(craw0);
@@ -661,6 +698,8 @@ void test_c_abi_module_contract(const std::string& lib_path) {
     CHECK(ldec.has_value());
     auto* lok = std::get_if<::intents::List_pending_intents_response_AR_Map_items>(&ldec->arm);
     CHECK(lok != nullptr && lok->items.size() == 1u && lok->items[0].package_name == "blockchain_ui");
+    CHECK(lok->items[0].source.has_value() && lok->items[0].source->storage == "local" &&
+          lok->items[0].source->object == csrc.object && !lok->items[0].source->provenance_object.has_value());
 
     std::vector<std::uint8_t> decision_cbor;
     {
@@ -735,6 +774,7 @@ int main(int argc, char** argv) {
     test_engine_unconfigured();
     test_engine_presenter_restart();
     test_engine_restricted_intents();
+    test_engine_package_source();
     if (argc >= 2 && argv[1][0] != '\0') {
         test_c_abi_module_contract(argv[1]);
     } else {

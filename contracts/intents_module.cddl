@@ -102,12 +102,25 @@ intents.invoke_intent_response =
   { failure: intents.failure }
 
 ; Authenticated package-install consent facts separated from display summary (BC-C5).
+; [BC-C3] Where the package comes from: the Package Manager's `package_source`, its
+; `lgx` arm (`storage` is a Package Manager binding, `object` that binding's
+; locator). The shell passes it to `install_package` or `update_package` as it is,
+; and shows it on the sheet. Absent: the Package Manager's catalog resolves the
+; name. Fable's built-in-backends ruling, condition 1.
+intents.package_source = {
+  kind: "lgx",
+  storage: tstr .size (1..128),
+  object: bstr .size (1..4096),
+  ? provenance_object: bstr .size (1..4096),
+}
+
 intents.confirm_install_request = {
   package_name: tstr .size (1..128),
   version: tstr .size (1..64),
   signer_kid: tstr .size (1..128),
   ? requested_permissions: [* tstr .size (1..128)],
   ? summary: tstr .size (0..512),
+  ? source: intents.package_source,
 }
 
 intents.confirm_install_response =
@@ -121,6 +134,7 @@ intents.confirm_upgrade_request = {
   signer_kid: tstr .size (1..128),
   ? added_permissions: [* tstr .size (1..128)],
   ? summary: tstr .size (0..512),
+  ? source: intents.package_source,
 }
 
 intents.confirm_upgrade_response =
@@ -168,6 +182,7 @@ intents.pending_intent = {
   ? signer_kid: tstr .size (1..128),
   ? permissions: [* tstr .size (1..128)],
   ? summary: tstr .size (0..512),
+  ? source: intents.package_source,
 }
 
 intents.list_pending_intents_request = {

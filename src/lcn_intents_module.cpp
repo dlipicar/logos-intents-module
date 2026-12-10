@@ -84,6 +84,24 @@ logos_intents::ErrorCode from_cddl_error(::intents::Error_code code) noexcept {
                                                        : ::intents::Request_state::Resolved;
 }
 
+// [BC-C3] The request's `source` and the pending item's, field for field (the
+// `kind: "lgx"` literal has no member).
+std::optional<logos_intents::PackageSource> from_cddl_source(
+    const std::optional<::intents::Package_source>& s) {
+    if (!s.has_value()) return std::nullopt;
+    return logos_intents::PackageSource{s->storage, s->object, s->provenance_object};
+}
+
+std::optional<::intents::Package_source> to_cddl_source(
+    const std::optional<logos_intents::PackageSource>& s) {
+    if (!s.has_value()) return std::nullopt;
+    ::intents::Package_source out;
+    out.storage = s->storage;
+    out.object = s->object;
+    out.provenance_object = s->provenance_object;
+    return out;
+}
+
 ::intents::Request_kind to_cddl_kind(logos_intents::RequestKind k) noexcept {
     switch (k) {
         case logos_intents::RequestKind::ConfirmInstall:
@@ -299,6 +317,7 @@ public:
         args.signer_kid = req.signer_kid;
         if (req.requested_permissions.has_value()) args.requested_permissions = *req.requested_permissions;
         args.summary = req.summary;
+        args.source = from_cddl_source(req.source);
         const auto r = engine_.confirm_install(attested_caller_id(inv), args);
         return pack_invoke_result<::intents::Confirm_install_response,
                                   ::intents::Confirm_install_response_AR_Map_handle_receipt_state,
@@ -314,6 +333,7 @@ public:
         args.signer_kid = req.signer_kid;
         if (req.added_permissions.has_value()) args.added_permissions = *req.added_permissions;
         args.summary = req.summary;
+        args.source = from_cddl_source(req.source);
         const auto r = engine_.confirm_upgrade(attested_caller_id(inv), args);
         return pack_invoke_result<::intents::Confirm_upgrade_response,
                                   ::intents::Confirm_upgrade_response_AR_Map_handle_receipt_state,
@@ -391,6 +411,7 @@ public:
             pi.signer_kid = item.signer_kid;
             if (!item.permissions.empty()) pi.permissions = item.permissions;
             pi.summary = item.summary;
+            pi.source = to_cddl_source(item.source);
             ok.items.push_back(std::move(pi));
         }
         resp.arm = std::move(ok);
