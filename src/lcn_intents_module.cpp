@@ -13,6 +13,7 @@
 
 #include <logos/sdk/cbor.hpp>
 
+#include <algorithm>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -180,19 +181,44 @@ Resp pack_invoke_result(const logos_intents::InvokeResult& r) {
 // [G985] The module's configuration (`contracts/intents_config.cddl`, root `intents_config.config`):
 // protected input, which the SDK checked against that schema before `create` runs. The
 // module cannot start without one.
+//
+// [G985; Fable's Stage 2 review, intents smaller points, and the shell's own intents, condition (D)]
+// Refused at init as well: a name of the `system:` form, which is this module's identity of a system
+// service (`identity_of`) and never an instance a configuration names; and a presenter that is also a
+// confirmation requester, since the instance that answers a confirmation never asks one.
 ::logos::sdk::Result<logos_intents::EngineConfig> engine_config_of(const ::intents_config::Config& config) {
+    const auto refused = [](const std::string& why) {
+        return ::logos::sdk::unexpected(
+            ::logos::sdk::Failure(::logos::sdk::ErrorCode::InvalidParams, why));
+    };
+    const auto system_form = [](const std::string& name) { return name.rfind("system:", 0) == 0; };
+    if (system_form(config.presenter)) {
+        return refused("presenter: " + config.presenter + " is a system service's identity, not an instance");
+    }
     logos_intents::PresenterBinding binding;
     binding.presenter = config.presenter;
+    for (const auto& r : config.confirm_requesters) {
+        if (system_form(r)) {
+            return refused("confirm_requesters: " + r + " is a system service's identity, not an instance");
+        }
+        if (r == config.presenter) {
+            return refused("confirm_requesters names the presenter " + r +
+                           ": the instance that answers a confirmation never asks one");
+        }
+    }
     binding.confirm_requesters.insert(config.confirm_requesters.begin(), config.confirm_requesters.end());
     if (config.restricted_intents.has_value()) {
         for (const auto& r : *config.restricted_intents) {
             // The three confirmations have their own list; an intent is named once.
+            const bool system_requester =
+                std::any_of(r.requesters.begin(), r.requesters.end(), system_form);
             if (!intents::isValidName(r.intent) || logos_intents::is_confirmation_intent(r.intent) ||
-                binding.restricted.count(r.intent) > 0u || r.requesters.empty()) {
+                binding.restricted.count(r.intent) > 0u || r.requesters.empty() || system_requester) {
                 return ::logos::sdk::unexpected(::logos::sdk::Failure(
                     ::logos::sdk::ErrorCode::InvalidParams,
                     "restricted_intents: " + r.intent +
-                        " is not a valid, other, once-named intent with at least one requester"));
+                        " is not a valid, other, once-named intent with at least one requester, "
+                        "none of the system: form"));
             }
             binding.restricted[r.intent].insert(r.requesters.begin(), r.requesters.end());
         }

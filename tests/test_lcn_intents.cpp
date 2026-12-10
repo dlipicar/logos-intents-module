@@ -49,7 +49,7 @@ void test_engine_domain_and_security() {
     cfg.result_ttl_ms = 2000u;
     // [G985] The configuration binds the presenter and the confirmation requesters.
     cfg.binding = logos_intents::PresenterBinding{
-        "basecamp_bridge", {"package_manager_ui_backend", "app_manager_ui_backend"}, {}};
+        "basecamp_shell", {"package_manager_ui_backend", "app_manager_ui_backend"}, {}};
 
     logos_intents::IntentsEngine engine(
         std::move(cb),
@@ -79,14 +79,14 @@ void test_engine_domain_and_security() {
     {
         auto with_restrictions = pargs;
         with_restrictions.restricted_intents = {{"basecamp.confirm_install", {"chat_ui_backend"}}};
-        const auto r = engine.register_presenter("basecamp_bridge", with_restrictions);
+        const auto r = engine.register_presenter("basecamp_shell", with_restrictions);
         CHECK(!r.ok && r.failure.code == logos_intents::ErrorCode::BadRequest);
     }
 
     // Control: the same caller without restricted_intents claims.
-    const auto claim1 = engine.register_presenter("basecamp_bridge", pargs);
+    const auto claim1 = engine.register_presenter("basecamp_shell", pargs);
     CHECK(claim1.ok);
-    CHECK(claim1.presenter_id == "basecamp_bridge");
+    CHECK(claim1.presenter_id == "basecamp_shell");
     CHECK(!claim1.secret.empty());
 
     const auto claim2 = engine.register_presenter("rogue_module", pargs);
@@ -96,7 +96,7 @@ void test_engine_domain_and_security() {
 
     // Same presenter can update declarations using its secret
     pargs.secret = claim1.secret;
-    const auto claim_upd = engine.register_presenter("basecamp_bridge", pargs);
+    const auto claim_upd = engine.register_presenter("basecamp_shell", pargs);
     CHECK(claim_upd.ok && claim_upd.secret == claim1.secret);
 
     // 3. Handler registration: reserved namespaces (`logos.*`, `basecamp.*`) are refused!
@@ -124,7 +124,7 @@ void test_engine_domain_and_security() {
         wallet.module_name = "wallet_backend";
         wallet.display_name = "Logos Wallet";
         wallet.provides = {{"wallet.sign", false, false}};
-        const auto r1 = engine.register_handler("basecamp_bridge",
+        const auto r1 = engine.register_handler("basecamp_shell",
                                                 [&] {
                                                     auto w = wallet;
                                                     w.secret = claim1.secret;
@@ -166,7 +166,7 @@ void test_engine_domain_and_security() {
         CHECK(chat_list.ok && chat_list.items.empty());
 
         // Presenter sees it with sanitized summary and authenticated facts
-        auto pres_list = engine.list_pending_intents("basecamp_bridge", claim1.secret, std::nullopt);
+        auto pres_list = engine.list_pending_intents("basecamp_shell", claim1.secret, std::nullopt);
         CHECK(pres_list.ok && pres_list.items.size() == 1u);
         CHECK(pres_list.items[0].package_name == "storage_ui");
         CHECK(pres_list.items[0].signer_kid == "kid-abc");
@@ -184,7 +184,7 @@ void test_engine_domain_and_security() {
         good_resp.handle = ci.handle;
         good_resp.approved = true;
         good_resp.secret = claim1.secret;
-        auto rr_ok = engine.respond_intent("basecamp_bridge", good_resp);
+        auto rr_ok = engine.respond_intent("basecamp_shell", good_resp);
         CHECK(rr_ok.ok && rr_ok.accepted);
         CHECK(!res_events.empty() && res_events.back().handle == ci.handle &&
               res_events.back().resolution == logos_intents::ResolutionKind::Approved);
@@ -257,7 +257,7 @@ void test_engine_domain_and_security() {
     {
         auto inv = engine.invoke_intent("chat_ui_backend", {"wallet.sign", std::nullopt, std::nullopt});
         CHECK(inv.ok);
-        auto unreg = engine.unregister_handler("basecamp_bridge", "chat_ui_backend", claim1.secret);
+        auto unreg = engine.unregister_handler("basecamp_shell", "chat_ui_backend", claim1.secret);
         CHECK(unreg.ok && unreg.removed);
         auto got = engine.get_intent_result("chat_ui_backend", inv.handle, inv.receipt);
         CHECK(got.ok && got.state == logos_intents::RequestState::Resolved);
@@ -268,7 +268,7 @@ void test_engine_domain_and_security() {
 
 // Stub Runtime Control + dynamic attested caller switcher + event recorder for C ABI test
 struct CabiHarness {
-    static inline std::string current_caller = "basecamp_bridge";
+    static inline std::string current_caller = "basecamp_shell";
     static inline std::vector<std::pair<std::string, std::vector<std::uint8_t>>> published_events;
 
     static logos_result_t stub_call(const logos_runtime_control_binding_t*, const char*,
@@ -333,7 +333,7 @@ void test_engine_unconfigured() {
     logos_intents::IntentsEngine engine;
     logos_intents::RegisterPresenterArgs pargs;
     pargs.display_name = "Basecamp";
-    for (const char* who : {"basecamp_bridge", "basecamp_shell", "package_manager_ui_backend"}) {
+    for (const char* who : {"basecamp_shell", "app_manager_ui_backend", "package_manager_ui_backend"}) {
         const auto r = engine.register_presenter(who, pargs);
         CHECK(!r.ok && r.failure.code == logos_intents::ErrorCode::Unauthorised);
     }
@@ -344,9 +344,9 @@ void test_engine_unconfigured() {
     // Control: the same engine, bound, lets the same callers claim and ask.
     logos_intents::EngineConfig cfg;
     cfg.binding = logos_intents::PresenterBinding{
-        "basecamp_bridge", {"package_manager_ui_backend", "app_manager_ui_backend"}, {}};
+        "basecamp_shell", {"package_manager_ui_backend", "app_manager_ui_backend"}, {}};
     logos_intents::IntentsEngine bound({}, {}, {}, cfg);
-    CHECK(bound.register_presenter("basecamp_bridge", pargs).ok);
+    CHECK(bound.register_presenter("basecamp_shell", pargs).ok);
     const auto ci2 = bound.confirm_install("package_manager_ui_backend",
                                            {"demo_pkg", "1.0.0", "kid-1", {}, std::nullopt, std::nullopt});
     CHECK(ci2.ok && ci2.state == logos_intents::RequestState::Pending);
@@ -367,12 +367,12 @@ void test_engine_presenter_restart() {
     logos_intents::IntentsEngine::Callbacks cb;
     cb.on_resolved = [&](const logos_intents::ResolvedEvent& e) { res_events.push_back(e); };
     logos_intents::EngineConfig cfg;
-    cfg.binding = logos_intents::PresenterBinding{"basecamp_bridge", {"package_manager_ui_backend"}, {}};
+    cfg.binding = logos_intents::PresenterBinding{"basecamp_shell", {"package_manager_ui_backend"}, {}};
     logos_intents::IntentsEngine engine(
         std::move(cb), {}, [&]() { return "id_" + std::to_string(++id_seq); }, cfg);
     logos_intents::RegisterPresenterArgs pargs;
     pargs.display_name = "Basecamp";
-    const auto first = engine.register_presenter("basecamp_bridge", pargs);
+    const auto first = engine.register_presenter("basecamp_shell", pargs);
     CHECK(first.ok && !first.secret.empty());
     const auto ci = engine.confirm_install("package_manager_ui_backend",
                                            {"demo_pkg", "1.0.0", "kid-1", {}, std::nullopt, std::nullopt});
@@ -381,22 +381,43 @@ void test_engine_presenter_restart() {
     // The planted control: registering again with the secret changes nothing pending.
     auto with_secret = pargs;
     with_secret.secret = first.secret;
-    const auto same = engine.register_presenter("basecamp_bridge", with_secret);
+    const auto same = engine.register_presenter("basecamp_shell", with_secret);
     CHECK(same.ok && same.secret == first.secret);
-    CHECK(engine.list_pending_intents("basecamp_bridge", first.secret, std::nullopt).items.size() == 1u);
+    CHECK(engine.list_pending_intents("basecamp_shell", first.secret, std::nullopt).items.size() == 1u);
+
+    // [Fable's Stage 2 review, intents smaller points] A general intent waiting on a third-party
+    // handler, beside the sheet.
+    logos_intents::RegisterHandlerArgs wallet;
+    wallet.module_name = "wallet_backend";
+    wallet.display_name = "Logos Wallet";
+    wallet.provides = {{"wallet.sign", false, false}};
+    wallet.secret = first.secret;
+    CHECK(engine.register_handler("basecamp_shell", wallet).ok);
+    logos_intents::RegisterHandlerArgs chat;
+    chat.module_name = "chat_ui_backend";
+    chat.display_name = "Logos Chat";
+    chat.uses = {"wallet.sign"};
+    CHECK(engine.register_handler("chat_ui_backend", chat).ok);
+    const auto gi = engine.invoke_intent("chat_ui_backend", {"wallet.sign", std::nullopt, std::nullopt});
+    CHECK(gi.ok && gi.state == logos_intents::RequestState::Pending);
 
     // A restart: the configured presenter, with no secret, is accepted, gets a new secret, and
-    // the pending sheet is cancelled, never approved.
+    // every open request is cancelled, never approved: the sheet and the general intent alike.
     const std::size_t resolved_before = res_events.size();
-    const auto again = engine.register_presenter("basecamp_bridge", pargs);
+    const auto again = engine.register_presenter("basecamp_shell", pargs);
     CHECK(again.ok && !again.secret.empty() && again.secret != first.secret);
-    CHECK(res_events.size() == resolved_before + 1u);
-    CHECK(res_events.back().handle == ci.handle &&
-          res_events.back().resolution == logos_intents::ResolutionKind::Cancelled);
+    CHECK(res_events.size() == resolved_before + 2u);
+    for (std::size_t i = resolved_before; i < res_events.size(); ++i) {
+        CHECK(res_events[i].handle == ci.handle || res_events[i].handle == gi.handle);
+        CHECK(res_events[i].resolution == logos_intents::ResolutionKind::Cancelled);
+    }
     const auto got = engine.get_intent_result("package_manager_ui_backend", ci.handle, ci.receipt);
     CHECK(got.ok && got.state == logos_intents::RequestState::Resolved);
     CHECK(got.outcome.has_value() && !got.outcome->approved &&
           got.outcome->resolution == logos_intents::ResolutionKind::Cancelled);
+    const auto ggot = engine.get_intent_result("chat_ui_backend", gi.handle, gi.receipt);
+    CHECK(ggot.ok && ggot.state == logos_intents::RequestState::Resolved);
+    CHECK(ggot.outcome.has_value() && ggot.outcome->resolution == logos_intents::ResolutionKind::Cancelled);
 
     // The old secret no longer answers a sheet; the new one does.
     const auto ci2 = engine.confirm_install("package_manager_ui_backend",
@@ -406,10 +427,10 @@ void test_engine_presenter_restart() {
     resp.handle = ci2.handle;
     resp.approved = true;
     resp.secret = first.secret;
-    const auto stale = engine.respond_intent("basecamp_bridge", resp);
+    const auto stale = engine.respond_intent("basecamp_shell", resp);
     CHECK(!stale.ok && stale.failure.code == logos_intents::ErrorCode::Unauthorised);
     resp.secret = again.secret;
-    const auto fresh = engine.respond_intent("basecamp_bridge", resp);
+    const auto fresh = engine.respond_intent("basecamp_shell", resp);
     CHECK(fresh.ok && fresh.accepted);
 
     // Another instance still cannot register, with or without a secret.
@@ -418,17 +439,52 @@ void test_engine_presenter_restart() {
           logos_intents::ErrorCode::Unauthorised);
 }
 
+// [Fable; the shell's own intents, condition (D)] The presenter as a requester: an intent it
+// declares is accepted, one it does not is `not-declared`, and a confirmation is `unauthorised`
+// (init refuses a presenter among the confirmation requesters). logosd's `requester_methods`
+// decides whether the shell may call `invoke_intent` at all; this is what the module then says.
+void test_engine_presenter_requests() {
+    std::cout << "[1e/3] Testing the presenter's own requests...\n";
+    logos_intents::EngineConfig cfg;
+    cfg.binding = logos_intents::PresenterBinding{"basecamp_shell", {"package_manager_ui_backend"}, {}};
+    logos_intents::IntentsEngine engine({}, {}, {}, cfg);
+    logos_intents::RegisterPresenterArgs pargs;
+    pargs.display_name = "Basecamp";
+    pargs.uses = {"wallet.sign", "basecamp.confirm_install"};
+    const auto claim = engine.register_presenter("basecamp_shell", pargs);
+    CHECK(claim.ok);
+    logos_intents::RegisterHandlerArgs wallet;
+    wallet.module_name = "wallet_backend";
+    wallet.display_name = "Logos Wallet";
+    wallet.provides = {{"wallet.sign", false, false}, {"wallet.verify", false, false}};
+    wallet.secret = claim.secret;
+    CHECK(engine.register_handler("basecamp_shell", wallet).ok);
+
+    const auto declared = engine.invoke_intent("basecamp_shell", {"wallet.sign", std::nullopt, std::nullopt});
+    CHECK(declared.ok && declared.state == logos_intents::RequestState::Pending);
+    const auto undeclared =
+        engine.invoke_intent("basecamp_shell", {"wallet.verify", std::nullopt, std::nullopt});
+    CHECK(!undeclared.ok && undeclared.failure.code == logos_intents::ErrorCode::NotDeclared);
+    const auto confirm =
+        engine.invoke_intent("basecamp_shell", {"basecamp.confirm_install", std::nullopt, std::nullopt});
+    CHECK(!confirm.ok && confirm.failure.code == logos_intents::ErrorCode::Unauthorised);
+    // The planted control: a configured requester's confirmation is accepted.
+    const auto ci = engine.confirm_install("package_manager_ui_backend",
+                                           {"demo_pkg", "1.0.0", "kid-1", {}, std::nullopt, std::nullopt});
+    CHECK(ci.ok);
+}
+
 void test_engine_restricted_intents() {
     std::cout << "[1d/3] Testing a general intent the configuration restricts (basecamp.apps.launch)...\n";
     logos_intents::EngineConfig cfg;
     cfg.binding = logos_intents::PresenterBinding{
-        "basecamp_bridge", {"package_manager_ui_backend"}, {{"basecamp.apps.launch", {"app_manager_ui_backend"}}}};
+        "basecamp_shell", {"package_manager_ui_backend"}, {{"basecamp.apps.launch", {"app_manager_ui_backend"}}}};
     logos_intents::IntentsEngine engine({}, {}, {}, cfg);
     logos_intents::RegisterPresenterArgs pargs;
     pargs.display_name = "Basecamp";
     pargs.reserved_prefix = "basecamp.";
     pargs.provides = {"basecamp.apps.launch", "basecamp.open_url"};
-    const auto claim = engine.register_presenter("basecamp_bridge", pargs);
+    const auto claim = engine.register_presenter("basecamp_shell", pargs);
     CHECK(claim.ok);
     for (const char* who : {"app_manager_ui_backend", "chat_ui_backend"}) {
         logos_intents::RegisterHandlerArgs h;
@@ -453,12 +509,12 @@ void test_engine_restricted_intents() {
 void test_engine_package_source() {
     std::cout << "[1e/3] Testing a confirmation's package source (BC-C3; Fable's condition 1)...\n";
     logos_intents::EngineConfig cfg;
-    cfg.binding = logos_intents::PresenterBinding{"basecamp_bridge", {"package_manager_ui_backend"}, {}};
+    cfg.binding = logos_intents::PresenterBinding{"basecamp_shell", {"package_manager_ui_backend"}, {}};
     logos_intents::IntentsEngine engine({}, {}, {}, cfg);
     logos_intents::RegisterPresenterArgs pargs;
     pargs.display_name = "Basecamp";
     pargs.reserved_prefix = "basecamp.";
-    const auto claim = engine.register_presenter("basecamp_bridge", pargs);
+    const auto claim = engine.register_presenter("basecamp_shell", pargs);
     CHECK(claim.ok);
     const logos_intents::PackageSource src{"https", {0x68, 0x74, 0x74, 0x70, 0x73}, std::vector<std::uint8_t>{0x01}};
     logos_intents::ConfirmInstallArgs with{"demo_pkg", "1.0.0", "kid-1", {}, std::nullopt, src};
@@ -468,7 +524,7 @@ void test_engine_package_source() {
     CHECK(engine.confirm_install("package_manager_ui_backend", with).ok);
     CHECK(engine.confirm_upgrade("package_manager_ui_backend", up).ok);
     CHECK(engine.confirm_install("package_manager_ui_backend", without).ok);
-    const auto list = engine.list_pending_intents("basecamp_bridge", claim.secret, std::nullopt);
+    const auto list = engine.list_pending_intents("basecamp_shell", claim.secret, std::nullopt);
     CHECK(list.ok && list.items.size() == 3u);
     int with_source = 0;
     for (const auto& item : list.items) {
@@ -504,7 +560,7 @@ std::vector<std::uint8_t> config_input(std::span<const std::uint8_t> value_bytes
 // [G985] A valid configuration input; as hex, also for `lcn-conform check --config:` (flake.nix).
 std::vector<std::uint8_t> valid_config_input() {
     ::intents_config::Config cfg;
-    cfg.presenter = "basecamp_bridge";
+    cfg.presenter = "basecamp_shell";
     cfg.confirm_requesters = {"package_manager_ui_backend", "app_manager_ui_backend"};
     ::intents_config::Restriction launch;
     launch.intent = "basecamp.apps.launch";
@@ -517,7 +573,7 @@ std::vector<std::uint8_t> valid_config_input() {
 // gives an empty list).
 std::vector<std::uint8_t> config_with(const std::vector<std::pair<std::string, std::string>>& rs) {
     ::intents_config::Config cfg;
-    cfg.presenter = "basecamp_bridge";
+    cfg.presenter = "basecamp_shell";
     cfg.confirm_requesters = {"package_manager_ui_backend"};
     std::vector<::intents_config::Restriction> list;
     for (const auto& [intent, requester] : rs) {
@@ -527,6 +583,14 @@ std::vector<std::uint8_t> config_with(const std::vector<std::pair<std::string, s
         list.push_back(std::move(r));
     }
     cfg.restricted_intents = std::move(list);
+    return config_input(*logos::sdk::encode(cfg), 1u);
+}
+
+// A configuration with this presenter and these confirmation requesters, and nothing else.
+std::vector<std::uint8_t> config_of(const std::string& presenter, const std::vector<std::string>& requesters) {
+    ::intents_config::Config cfg;
+    cfg.presenter = presenter;
+    cfg.confirm_requesters = requesters;
     return config_input(*logos::sdk::encode(cfg), 1u);
 }
 
@@ -592,7 +656,7 @@ void test_c_abi_module_contract(const std::string& lib_path) {
             logos::sdk::cbor::Writer w(partial);
             w.map(1);
             w.text("presenter");
-            w.text("basecamp_bridge");
+            w.text("basecamp_shell");
         }
         const auto bad = config_input(partial, 1u);
         init_in.configuration_cbor = bad.data();
@@ -601,18 +665,35 @@ void test_c_abi_module_contract(const std::string& lib_path) {
         const logos_result_t r2 = fn_init(&init_in, &wrong);
         CHECK(r2.code != LOGOS_OK && wrong == nullptr);
 
-        // A restriction naming a confirmation intent, one intent twice, or an invalid name.
+        // A restriction naming a confirmation intent, one intent twice, or an invalid name; one
+        // with no requester, or a requester of the `system:` form.
         for (const auto& rs : std::vector<std::vector<std::pair<std::string, std::string>>>{
                  {{"basecamp.confirm_install", "app_manager_ui_backend"}},
                  {{"basecamp.apps.launch", "a_be"}, {"basecamp.apps.launch", "b_be"}},
                  {{"Not A Name", "a_be"}},
-                 {{"basecamp.apps.launch", ""}}}) {
+                 {{"basecamp.apps.launch", ""}},
+                 {{"basecamp.apps.launch", "system:rt-1"}}}) {
             const auto in = config_with(rs);
             init_in.configuration_cbor = in.data();
             init_in.configuration_cbor_len = in.size();
             void* refused = nullptr;
             const logos_result_t r3 = fn_init(&init_in, &refused);
             CHECK(r3.code != LOGOS_OK && refused == nullptr);
+        }
+
+        // [Fable's Stage 2 review; the shell's own intents, condition (D)] A presenter that is also
+        // a confirmation requester, and a presenter or requester of the `system:` form.
+        for (const auto& [presenter, requesters] :
+             std::vector<std::pair<std::string, std::vector<std::string>>>{
+                 {"basecamp_shell", {"package_manager_ui_backend", "basecamp_shell"}},
+                 {"system:rt-1", {"package_manager_ui_backend"}},
+                 {"basecamp_shell", {"system:rt-1"}}}) {
+            const auto in = config_of(presenter, requesters);
+            init_in.configuration_cbor = in.data();
+            init_in.configuration_cbor_len = in.size();
+            void* refused = nullptr;
+            const logos_result_t r4 = fn_init(&init_in, &refused);
+            CHECK(r4.code != LOGOS_OK && refused == nullptr);
         }
     }
 
@@ -636,7 +717,7 @@ void test_c_abi_module_contract(const std::string& lib_path) {
         return out;
     };
 
-    // 1. Register presenter (`basecamp_bridge`); [G985] another instance is refused first.
+    // 1. Register presenter (`basecamp_shell`); [G985] another instance is refused first.
     ::intents::Register_presenter_request preq;
     preq.display_name = "Logos Basecamp";
     preq.reserved_prefix = "basecamp.";
@@ -647,7 +728,7 @@ void test_c_abi_module_contract(const std::string& lib_path) {
         auto* rfail = std::get_if<::intents::Register_presenter_response_AR_Map_failure>(&rdec0->arm);
         CHECK(rfail != nullptr && rfail->failure.code == ::intents::Error_code::Unauthorised);
     }
-    auto praw = call("basecamp_bridge", "register_presenter", *logos::sdk::encode(preq));
+    auto praw = call("basecamp_shell", "register_presenter", *logos::sdk::encode(preq));
     auto pdec = logos::sdk::decode<::intents::Register_presenter_response>(praw);
     CHECK(pdec.has_value());
     auto* pok = std::get_if<::intents::Register_presenter_response_AR_Map_presenter_id_secret>(&pdec->arm);
@@ -693,7 +774,7 @@ void test_c_abi_module_contract(const std::string& lib_path) {
     // 3. Presenter lists pending intents & approves with deterministic CBOR result
     ::intents::List_pending_intents_request lreq;
     lreq.secret = secret;
-    auto lraw = call("basecamp_bridge", "list_pending_intents", *logos::sdk::encode(lreq));
+    auto lraw = call("basecamp_shell", "list_pending_intents", *logos::sdk::encode(lreq));
     auto ldec = logos::sdk::decode<::intents::List_pending_intents_response>(lraw);
     CHECK(ldec.has_value());
     auto* lok = std::get_if<::intents::List_pending_intents_response_AR_Map_items>(&ldec->arm);
@@ -713,7 +794,7 @@ void test_c_abi_module_contract(const std::string& lib_path) {
     rreq.approved = true;
     rreq.result_cbor = decision_cbor;
     rreq.secret = secret;
-    auto rraw = call("basecamp_bridge", "respond_intent", *logos::sdk::encode(rreq));
+    auto rraw = call("basecamp_shell", "respond_intent", *logos::sdk::encode(rreq));
     auto rdec = logos::sdk::decode<::intents::Respond_intent_response>(rraw);
     CHECK(rdec.has_value());
     auto* rok = std::get_if<::intents::Respond_intent_response_AR_Map_accepted>(&rdec->arm);
@@ -774,6 +855,7 @@ int main(int argc, char** argv) {
     test_engine_unconfigured();
     test_engine_presenter_restart();
     test_engine_restricted_intents();
+    test_engine_presenter_requests();
     test_engine_package_source();
     if (argc >= 2 && argv[1][0] != '\0') {
         test_c_abi_module_contract(argv[1]);

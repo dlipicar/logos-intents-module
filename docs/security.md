@@ -4,6 +4,20 @@ What `intents_module` protects, what it relies on, and what it doesn't cover.
 **MUST**, **SHOULD** and **MAY** are used as in RFC 2119. Numbers in parentheses
 refer to the threats in [`design.md`](design.md#security).
 
+## The Logos Core variant (`lcn_intents_module`)
+
+Everything below this section describes the Qt/`logoscore` variant. Under the new Logos Core
+(logosd, `src/lcn_intents_module.cpp`, `src/lcn_intents_engine.cpp`) the presenter is bound by
+configuration, not claimed (DECISIONS G985):
+
+| Rule | Where | Test |
+|---|---|---|
+| The module's configuration (`contracts/intents_config.cddl`) is protected input, changed offline only: the one instance that may register as presenter, the instances that may ask the three confirmations, and each restricted intent's requesters. The module does not start without it. | `engine_config_of` | `test_c_abi_module_contract` (init with none, a partial one) |
+| Init refuses a presenter that is also a confirmation requester (the instance that answers a confirmation never asks one), and any name of the `system:` form, which is the module's identity of a system service and never an instance. | `engine_config_of` | `test_c_abi_module_contract` |
+| Only the configured instance registers as presenter, compared with the caller the Runtime attested, never with a field; a `restricted_intents` in the request is refused. | `IntentsEngine::register_presenter` | `test_engine_unconfigured`, `test_engine_presenter_restart` |
+| After a restart the configured presenter registers again without the secret. It gets a new secret, and every open request is cancelled, never approved: the confirmation sheets and the general intents waiting on a handler alike. The old secret then answers no confirmation. A general intent the presenter itself provides never needed the secret, so for it nothing changes. | `IntentsEngine::register_presenter` | `test_engine_presenter_restart` |
+| The three confirmations pass only for `confirm_requesters`, and with no configuration for nobody; a restricted intent only for its requesters. Names are compared exactly. | `IntentsEngine::requester_allowed_locked` | `test_engine_unconfigured`, `test_engine_restricted_intents` |
+
 ## Scope
 
 `intents_module` treats everything requesters and providers send it, and every
