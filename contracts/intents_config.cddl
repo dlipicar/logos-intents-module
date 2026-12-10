@@ -1,11 +1,22 @@
 ; The configuration of intents_module (DECISIONS G985; the Basecamp per-app plan
-; §2.4; Fable's basecamp-builtin-backends ruling, item 4). Protected input, changed offline
-; only: the one instance that may register as presenter, and the instances that may ask
-; the three confirmation intents (confirm_install, confirm_upgrade, confirm_uninstall).
-; The module compares both with the caller the Runtime authenticated, never with a field
-; of a request. register_presenter's restricted_intents is refused: this binds them.
+; §2.4; Fable's basecamp-builtin-backends ruling, item 4 and the intents settings). Protected
+; input, changed offline only: the one instance that may register as presenter; the
+; instances that may ask the three confirmation intents (confirm_install, confirm_upgrade,
+; confirm_uninstall); and, for any other intent named here (basecamp.apps.launch, say), the
+; instances that may ask it. The module compares each with the caller the Runtime
+; authenticated, never with a field of a request. register_presenter's restricted_intents is
+; refused: this binds them. An intent not named here is limited by the Capability
+; Authority's grants alone.
 
 intents_config.config = {
   presenter: tstr .size (1..128),
   confirm_requesters: [* tstr .size (1..128)],
+  ? restricted_intents: [* intents_config.restriction],
+}
+
+; One intent other than the three confirmations, named once, and who may ask it: at least
+; one instance (an empty list refuses the init; this CDDL subset has no `+`).
+intents_config.restriction = {
+  intent: tstr .size (1..128),
+  requesters: [* tstr .size (1..128)],
 }

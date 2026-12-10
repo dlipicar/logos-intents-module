@@ -5,7 +5,8 @@
 //
 // Preserves the upstream `logos-intents-module` security invariants:
 // - Runtime-attested caller identity (never trusting caller-claimed requester/responder names).
-// - One-time presenter claim with constant-time secret + attested presenter identity check.
+// - The presenter is the configured instance (attested identity); registering again issues a new
+//   secret and cancels every pending request (G985).
 // - Reserved namespace protection (`logos.*` and presenter's reserved prefix).
 // - Per-intent requester restrictions (e.g. `confirm_*` restricted to PM/App Manager backends).
 // - Receipt-gated requester-only result retrieval (constant-time receipt check).
@@ -227,9 +228,14 @@ struct ResolvedEvent {
 // [G985] The module's protected configuration (`contracts/intents_config.cddl`): the one
 // instance that may register as presenter, and the instances that may ask the three
 // confirmation intents. Both are compared with the caller the Runtime authenticated.
+// The three confirmation intents (`basecamp.confirm_install`, `_upgrade`, `_uninstall`).
+bool is_confirmation_intent(const std::string& intent) noexcept;
+
 struct PresenterBinding {
     std::string presenter;
     std::set<std::string> confirm_requesters;
+    // [G985] Other intents the configuration names, each with who may ask it.
+    std::map<std::string, std::set<std::string>> restricted;
 };
 
 struct EngineConfig {

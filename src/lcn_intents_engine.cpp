@@ -16,6 +16,11 @@
 
 namespace logos_intents {
 
+bool is_confirmation_intent(const std::string& intent) noexcept {
+    return intent == "basecamp.confirm_install" || intent == "basecamp.confirm_upgrade" ||
+           intent == "basecamp.confirm_uninstall";
+}
+
 namespace {
 
 constexpr const char* kIntentConfirmInstall = "basecamp.confirm_install";
@@ -31,11 +36,6 @@ std::uint64_t default_steady_ms() {
 std::string clip(std::string s, std::size_t max_len) {
     if (s.size() > max_len) s.resize(max_len);
     return s;
-}
-
-bool is_confirmation_intent(const std::string& intent) noexcept {
-    return intent == kIntentConfirmInstall || intent == kIntentConfirmUpgrade ||
-           intent == kIntentConfirmUninstall;
 }
 
 ErrorCode normalize_provider_error(bool approved, std::optional<ErrorCode> err) noexcept {
@@ -120,11 +120,16 @@ bool IntentsEngine::is_reserved_namespace_locked(const std::string& intent) cons
 bool IntentsEngine::requester_allowed_locked(const std::string& intent,
                                              const std::string& requester) const noexcept {
     // [G985] The three confirmations are asked only by the instances the configuration
-    // names; with no configuration, by none. Other intents are limited by the
-    // Capability Authority's grants alone.
+    // names; with no configuration, by none. Another intent the configuration names, only by
+    // its requesters. The rest are limited by the Capability Authority's grants alone.
     if (intent == kIntentConfirmInstall || intent == kIntentConfirmUpgrade ||
         intent == kIntentConfirmUninstall) {
         return cfg_.binding.has_value() && cfg_.binding->confirm_requesters.count(requester) > 0u;
+    }
+    if (cfg_.binding.has_value()) {
+        if (const auto it = cfg_.binding->restricted.find(intent); it != cfg_.binding->restricted.end()) {
+            return it->second.count(requester) > 0u;
+        }
     }
     return true;
 }
@@ -297,13 +302,6 @@ RegisterPresenterResult IntentsEngine::register_presenter(const std::string& cal
         const std::uint64_t now_ms = clock_();
         sweep_expired_locked(now_ms, resolved_evs);
 
-        if (presenter_claimed_) {
-            if (!is_presenter_locked(caller_id, args.secret)) {
-                res.failure = {ErrorCode::AlreadyClaimed, "presenter role is already claimed"};
-                return res;
-            }
-        }
-
         // Validate reserved prefix (e.g. "basecamp."); never "logos."
         std::string prefix;
         if (args.reserved_prefix.has_value() && !args.reserved_prefix->empty()) {
@@ -336,7 +334,23 @@ RegisterPresenterResult IntentsEngine::register_presenter(const std::string& cal
             uses.insert(u);
         }
 
-        if (!presenter_claimed_) {
+        if (!presenter_claimed_ || !is_presenter_locked(caller_id, args.secret)) {
+            // [G985; Fable's intents settings, condition 2] The configured presenter registers
+            // again without its secret (a Basecamp restarted on a running node has none): it
+            // gets a new secret, the old one stops working, and every pending request is
+            // cancelled, never approved.
+            if (presenter_claimed_) {
+                std::vector<std::string> pending;
+                for (const auto& [h, r] : open_requests_) pending.push_back(h);
+                for (const auto& h : pending) {
+                    IntentOutcome out;
+                    out.approved = false;
+                    out.resolution = ResolutionKind::Cancelled;
+                    out.error_code = ErrorCode::Unavailable;
+                    out.error_message = "the presenter registered again; the request was cancelled";
+                    settle_open_locked(h, std::move(out), now_ms, resolved_evs);
+                }
+            }
             presenter_claimed_ = true;
             presenter_caller_id_ = caller_id;
             presenter_secret_ = id_fn_() + id_fn_();

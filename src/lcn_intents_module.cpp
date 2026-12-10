@@ -7,6 +7,7 @@
 
 #include "intents_module.hpp"
 
+#include "intent_rules.h"
 #include "lcn_intents_engine.hpp"
 
 #include <logos/sdk/cbor.hpp>
@@ -160,10 +161,23 @@ Resp pack_invoke_result(const logos_intents::InvokeResult& r) {
 // [G985] The module's configuration (`contracts/intents_config.cddl`, root `intents_config.config`):
 // protected input, which the SDK checked against that schema before `create` runs. The
 // module cannot start without one.
-logos_intents::EngineConfig engine_config_of(const ::intents_config::Config& config) {
+::logos::sdk::Result<logos_intents::EngineConfig> engine_config_of(const ::intents_config::Config& config) {
     logos_intents::PresenterBinding binding;
     binding.presenter = config.presenter;
     binding.confirm_requesters.insert(config.confirm_requesters.begin(), config.confirm_requesters.end());
+    if (config.restricted_intents.has_value()) {
+        for (const auto& r : *config.restricted_intents) {
+            // The three confirmations have their own list; an intent is named once.
+            if (!intents::isValidName(r.intent) || logos_intents::is_confirmation_intent(r.intent) ||
+                binding.restricted.count(r.intent) > 0u || r.requesters.empty()) {
+                return ::logos::sdk::unexpected(::logos::sdk::Failure(
+                    ::logos::sdk::ErrorCode::InvalidParams,
+                    "restricted_intents: " + r.intent +
+                        " is not a valid, other, once-named intent with at least one requester"));
+            }
+            binding.restricted[r.intent].insert(r.requesters.begin(), r.requesters.end());
+        }
+    }
     logos_intents::EngineConfig cfg;
     cfg.binding = std::move(binding);
     return cfg;
@@ -458,8 +472,9 @@ namespace module LOGOS_SDK_HIDDEN {
 
 ::logos::sdk::Result<std::unique_ptr<IntentsModuleBase>> create_intents_module(
     const ::logos::sdk::ModuleInit& init, const ::intents_config::Config& config) {
-    return std::unique_ptr<IntentsModuleBase>(
-        std::make_unique<IntentsModule>(init.services, engine_config_of(config)));
+    auto cfg = engine_config_of(config);
+    if (!cfg) return ::logos::sdk::unexpected(std::move(cfg.error()));
+    return std::unique_ptr<IntentsModuleBase>(std::make_unique<IntentsModule>(init.services, std::move(*cfg)));
 }
 
 }  // namespace module
