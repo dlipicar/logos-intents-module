@@ -180,3 +180,8 @@ Why it is built this way, what is done and what is left before the 0.5 switch:
 nix build                                     # result/lib/intents_module_plugin.so
 nix build .#checks.aarch64-linux.unit-tests   # or your system
 ```
+
+For x86_64 Windows, on x86_64 Linux: `nix build .#intents-module-windows` builds the module as a DLL and
+`.#intents-module-tests-windows` its tests. Copy the tests' directory to a Windows machine and run `run-tests.ps1` there.
+`lib.x86_64-linux.windowsFor { windowsPkgs = …; }` gives both with your own MinGW package set, which should be the one
+that everything else in the package has. The first build builds the compiler, for more than an hour.

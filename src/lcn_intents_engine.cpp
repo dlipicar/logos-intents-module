@@ -12,6 +12,15 @@
 #include <stdlib.h>
 #elif defined(__linux__)
 #include <sys/random.h>
+#elif defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#include <bcrypt.h>
 #endif
 
 namespace logos_intents {
@@ -74,6 +83,9 @@ std::string generate_secure_hex_id() {
         const ssize_t n = ::getrandom(bytes.data() + off, bytes.size() - off, 0);
         if (n > 0) off += static_cast<std::size_t>(n);
     }
+#elif defined(_WIN32)
+    if (::BCryptGenRandom(nullptr, bytes.data(), static_cast<ULONG>(bytes.size()), BCRYPT_USE_SYSTEM_PREFERRED_RNG) != 0)
+        std::abort();
 #else
     std::abort();
 #endif

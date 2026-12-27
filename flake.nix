@@ -209,11 +209,71 @@
               cp ${configDeclaration}/share/logos-core/configuration-declaration.cbor \
                 $out/share/logos-core/configuration-declaration.cbor
             '';
+
+          # 5. The module as a DLL for x86_64 Windows, and its tests, built on x86_64 Linux with the compiler of
+          #    `windowsPkgs`: the package that the module goes into gives its own set. `logos-module-check` reads the
+          #    DLL here. The tests run on a Windows machine (tests/windows/run-tests.ps1).
+          windowsFor =
+            { windowsPkgs }:
+            rec {
+              moduleLib = logos-sdk-cpp.lib.mkLogosCppModule {
+                inherit system windowsPkgs;
+                pname = "logos-intents-module-windows";
+                version = "0.1.0";
+                src = ./.;
+                moduleName = "intents_module";
+                libName = "logos_intents_module";
+                exportsFile = "${generated}/intents_module.map";
+                cmakeFlags = [
+                  "-DLOGOS_GENERATED_DIR=${generated}"
+                  "-Dnlohmann_json_DIR=${pkgs.nlohmann_json}/share/cmake/nlohmann_json"
+                ];
+              };
+              # As `intents-module`: the files beside the library are the same on every system.
+              intents-module = pkgs.runCommand "intents-module-windows" { } ''
+                mkdir -p $out/lib
+                for each in ${self.packages.${system}.intents-module}/*; do
+                  [ "$(basename "$each")" = lib ] || cp -r "$each" $out/
+                done
+                cp ${moduleLib}/lib/liblogos_intents_module.dll $out/lib/
+              '';
+              tests = windowsPkgs.stdenv.mkDerivation {
+                name = "intents-module-tests-windows";
+                dontUnpack = true;
+                buildPhase = ''
+                  runHook preBuild
+                  $CXX -std=c++20 -O2 -Wall -Wextra -Wpedantic -Werror -static \
+                    -I${./tests/windows} \
+                    -I${./src} \
+                    -I${logosSdkCpp}/include \
+                    -I${generated} \
+                    -I${pkgs.nlohmann_json}/include \
+                    -o test_lcn_intents.exe \
+                    ${./tests/test_lcn_intents.cpp} \
+                    ${./src/lcn_intents_engine.cpp} \
+                    ${./src/intent_rules.cpp} \
+                    -lbcrypt
+                  runHook postBuild
+                '';
+                installPhase = ''
+                  mkdir -p $out
+                  cp test_lcn_intents.exe ${moduleLib}/lib/liblogos_intents_module.dll ${./tests/windows/run-tests.ps1} $out/
+                  mv $out/*run-tests.ps1 $out/run-tests.ps1
+                '';
+              };
+            };
+          onWindows = windowsFor { windowsPkgs = pkgs.pkgsCross.ucrt64; };
+          buildsForWindows = system == "x86_64-linux";
         in
         {
+          lib = lib.optionalAttrs buildsForWindows { inherit windowsFor; };
           packages = {
             inherit intents-module;
             default = intents-module;
+          }
+          // lib.optionalAttrs buildsForWindows {
+            intents-module-windows = onWindows.intents-module;
+            intents-module-tests-windows = onWindows.tests;
           };
           checks = {
             describe-check = generated;
@@ -237,6 +297,7 @@
       bySystem = forAllSystems perSystem;
     in
     {
+      lib = forAllSystems (s: bySystem.${s}.lib);
       packages = forAllSystems (s: bySystem.${s}.packages);
       checks = forAllSystems (s: bySystem.${s}.checks);
       devShells = forAllSystems (s: bySystem.${s}.devShells);

@@ -269,7 +269,7 @@ struct EngineConfig {
 // Constant-time string comparison for secrets & receipts.
 bool constant_time_eq(std::string_view a, std::string_view b) noexcept;
 
-// Generates 32 lowercase hex chars from the OS CSPRNG (`arc4random_buf` / `getrandom`).
+// Generates 32 lowercase hex chars from the OS CSPRNG (`arc4random_buf` / `getrandom` / `BCryptGenRandom`).
 std::string generate_secure_hex_id();
 
 class IntentsEngine {
