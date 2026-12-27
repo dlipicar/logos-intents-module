@@ -35,6 +35,8 @@ jobs:
         with:
           name: logos-co
           authToken: '${{ secrets.CACHIX_AUTH_TOKEN }}'
+          # The cache is read only here: a compiler for each lock would fill it.
+          skipPush: true
 
       - name: Build the module and its tests for Windows
         run: |
