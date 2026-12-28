@@ -3,23 +3,44 @@ name: Windows build
 # A job of its own: the first build of the MinGW compiler takes more than 80 minutes on GitHub's runners. The first job
 # builds the module and its tests, and `logos-module-check` reads the DLL. The second one runs the tests on Windows, where
 # there is no compiler and no Nix: all that they need is in the directory (tests/windows/run-tests.ps1).
+#
+# It runs at night on the default branch's newest commit, and on demand:  gh workflow run windows.yml
+# A night starts no job when one has passed on that commit; after a red one the next night runs again.
+# GitHub starts neither for a file that is not on the default branch. While this is on `logos-core-nim` alone, the Windows
+# build and its tests are run on our own machines before each push.
 on:
-  pull_request:
-    branches: [master, main, logos-core-nim]
-    paths-ignore: ["docs/**", "**/*.md", "LICENSE*"]
-  push:
-    branches: [master, main, logos-core-nim]
-    paths-ignore: ["docs/**", "**/*.md", "LICENSE*"]
+  schedule:
+    - cron: "37 1 * * *"
+  workflow_dispatch:
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: windows-${{ github.ref }}
-  cancel-in-progress: true
 
 jobs:
+  new:
+    timeout-minutes: 5
+    runs-on: ubuntu-latest
+    outputs:
+      run: ${{ steps.new.outputs.run }}
+    steps:
+      - name: Has this passed on this commit?
+        id: new
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          passed=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/windows.yml/runs?head_sha=$GITHUB_SHA&status=success" -q .total_count || echo 0)
+          echo "runs that passed on ${GITHUB_SHA:0:8}: $passed"
+          if [ "$EVENT" = schedule ] && [ "$passed" -gt 0 ]; then run=no; else run=yes; fi
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+
   windows-build:
+    needs: new
+    if: ${{ needs.new.outputs.run == 'yes' }}
     runs-on: ubuntu-latest
     timeout-minutes: 300
 
